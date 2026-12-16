@@ -64,16 +64,18 @@ type LogBlock struct {
 // active width, supports command folding (Ctrl-O), retry DropFrom, Alt+Up/Down user jumps,
 // Ctrl-F search highlights, and 5,000-line plain scrollback export.
 type LogDocument struct {
-	Blocks       []*LogBlock
-	Width        int
-	Palette      Palette
-	ExpandAll    bool
-	SearchQuery  string
-	NextID       int
-	lines        []string
-	plainLines   []string
-	matchLines   []int
-	activeMatch  int
+	Blocks          []*LogBlock
+	Width           int
+	Palette         Palette
+	ExpandAll       bool
+	SearchQuery     string
+	MathMode        string
+	MathRendererCmd string
+	NextID          int
+	lines           []string
+	plainLines      []string
+	matchLines      []int
+	activeMatch     int
 }
 
 func NewLogDocument(p Palette, width int) *LogDocument {
@@ -81,9 +83,10 @@ func NewLogDocument(p Palette, width int) *LogDocument {
 		width = 80
 	}
 	return &LogDocument{
-		Palette: p,
-		Width:   width,
-		NextID:  1,
+		Palette:  p,
+		Width:    width,
+		MathMode: "auto",
+		NextID:   1,
 	}
 }
 
@@ -271,6 +274,11 @@ func (d *LogDocument) SetPalette(p Palette) {
 	d.Reflow(d.Width)
 }
 
+func (d *LogDocument) SetMathMode(mode string) {
+	d.MathMode = mode
+	d.Reflow(d.Width)
+}
+
 func (d *LogDocument) Reflow(width int) {
 	if width < 20 {
 		width = 20
@@ -292,6 +300,13 @@ func (d *LogDocument) LineCount() int {
 
 func (d *LogDocument) PlainText() string {
 	return strings.Join(d.plainLines, "\n")
+}
+
+func (d *LogDocument) PlainLine(idx int) string {
+	if idx < 0 || idx >= len(d.plainLines) {
+		return ""
+	}
+	return d.plainLines[idx]
 }
 
 // ScrollbackPlain returns up to maxLines plain lines for dumping to stdout after alt-screen exit.
@@ -394,8 +409,12 @@ func (d *LogDocument) rebuildOffsets() {
 		b.StartLine = cur
 		b.LineCount = len(b.Styled)
 		d.lines = append(d.lines, b.Styled...)
-		for _, sl := range b.Styled {
-			d.plainLines = append(d.plainLines, xansi.Strip(sl))
+		if len(b.PlainLines) == len(b.Styled) {
+			d.plainLines = append(d.plainLines, b.PlainLines...)
+		} else {
+			for _, sl := range b.Styled {
+				d.plainLines = append(d.plainLines, xansi.Strip(sl))
+			}
 		}
 		cur += b.LineCount
 	}
@@ -451,13 +470,21 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 		b.Styled = out
 
 	case BlockReplyMarkdown:
-		rendered := RenderMarkdown(b.Text, p, w-2)
+		rendered, plainR := RenderMarkdownWithMath(b.Text, p, w-2, d.MathMode, d.MathRendererCmd)
 		out := make([]string, 0, len(rendered)+2)
-		for _, ln := range rendered {
+		pl := make([]string, 0, len(rendered)+2)
+		for i, ln := range rendered {
 			out = append(out, "  "+ln)
+			pStr := xansi.Strip(ln)
+			if i < len(plainR) {
+				pStr = plainR[i]
+			}
+			pl = append(pl, "  "+pStr)
 		}
 		out = append(out, "")
+		pl = append(pl, "")
 		b.Styled = out
+		b.PlainLines = pl
 
 	case BlockCommandGroup:
 		b.Styled = d.renderCommandGroup(b, pipe, branch, indent, contentW)
@@ -537,8 +564,17 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 		} else if b.Secondary != "" {
 			label += " · " + b.Secondary
 		}
-		closeLine := StyleFG(p.Rule).Render(" ╰─ ") + icon + " " + StyleFG(p.Dim).Render(label)
-		b.Styled = []string{closeLine, ""}
+		wrapped := WrapText(label, contentW)
+		out := make([]string, 0, len(wrapped)+1)
+		for i, wl := range wrapped {
+			if i == 0 {
+				out = append(out, StyleFG(p.Rule).Render(" ╰─ ")+icon+" "+StyleFG(p.Dim).Render(wl))
+			} else {
+				out = append(out, "      "+StyleFG(p.Dim).Render(wl))
+			}
+		}
+		out = append(out, "")
+		b.Styled = out
 	}
 }
 

@@ -53,6 +53,7 @@ var BuiltinSlashCommands = []SlashCommandSpec{
 	{Name: "mcp", Description: "Inspect MCP server connection status & tools", BusyOK: false},
 	{Name: "skills", Description: "List discovered skills in home & workspace", BusyOK: true},
 	{Name: "theme", Description: "Switch theme: dark, light, or auto", BusyOK: true},
+	{Name: "math", Description: "Configure LaTeX math mode (auto/unicode/sixel/kitty)", BusyOK: true},
 	{Name: "vim", Description: "Toggle Vi composer keybindings", BusyOK: true},
 	{Name: "mouse", Description: "Toggle mouse wheel & drag selection capture", BusyOK: true},
 	{Name: "help", Description: "Show keyboard shortcuts & slash commands", BusyOK: true},
@@ -200,6 +201,36 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 			m.followBottom()
 		default:
 			m.Doc.AppendNotice("Usage: /theme [dark|light|auto]", false)
+			m.followBottom()
+		}
+		return nil
+
+	case "math":
+		choice := strings.ToLower(strings.TrimSpace(args))
+		if choice == "" {
+			proto := DetectGraphicsProtocol()
+			if proto == "" {
+				proto = "none"
+			}
+			rendKind, rendPath := DetectMathRenderer(m.Doc.MathRendererCmd)
+			if rendKind == "" {
+				rendKind = "none (install typst, pdflatex+magick, or set math_renderer_cmd in config.yaml for graphics)"
+			} else {
+				rendKind += " (" + rendPath + ")"
+			}
+			m.Doc.AppendNotice(fmt.Sprintf("Math mode: %s · terminal graphics: %s · renderer: %s", m.Doc.MathMode, proto, rendKind), true)
+			m.followBottom()
+			return nil
+		}
+		switch choice {
+		case "auto", "unicode", "sixel", "kitty":
+			_ = session.SaveSetting("math_mode", choice)
+			m.Agent.Cfg["math_mode"] = choice
+			m.Doc.SetMathMode(choice)
+			m.Doc.AppendNotice("Math mode set to "+choice+".", true)
+			m.followBottom()
+		default:
+			m.Doc.AppendNotice("Usage: /math [auto|unicode|sixel|kitty]", false)
 			m.followBottom()
 		}
 		return nil
@@ -490,10 +521,6 @@ func ConnectedProviders(cfg map[string]any, store *auth.Store) map[string]bool {
 	for id, spec := range session.Services {
 		if hasEnv(spec.APIKeyEnv) {
 			out[id] = true
-			if id == "openai" {
-				out["openai-responses"] = true
-				out["openai-chat"] = true
-			}
 		}
 	}
 	if store.HasChatGPTLogin() {
@@ -503,19 +530,23 @@ func ConnectedProviders(cfg map[string]any, store *auth.Store) map[string]bool {
 	for _, st := range auth.DefaultRegistry().Statuses(store) {
 		if st.SignedIn {
 			out[st.Info.Name] = true
+			if st.Info.Name == "copilot" {
+				out["github-copilot"] = true
+			}
 			for _, p := range st.Info.Providers {
-				out[p] = true
+				if p != fhruntime.ProviderChat && p != fhruntime.ProviderResponses {
+					out[p] = true
+				}
 			}
 		}
 	}
 	curEnv := fhruntime.CfgString(cfg, "api_key_env", "")
 	curBase := fhruntime.CfgString(cfg, "api_base", "")
+	curProto := fhruntime.CfgString(cfg, "provider", "")
 	if hasEnv(curEnv) {
-		if strings.Contains(curBase, "opencode.ai/zen/go") || curEnv == "OPENCODE_API_KEY" {
-			out["opencode-go"] = true
-		}
-		if curProv := fhruntime.CfgString(cfg, "provider", ""); curProv != "" {
-			out[curProv] = true
+		curPID, _ := inferProviderMeta(curProto, curBase, curEnv)
+		if curPID != "" {
+			out[curPID] = true
 		}
 	}
 	return out
@@ -541,18 +572,12 @@ func formatModelPrice(e models.ModelEntry) string {
 func formatModelFooter(pc *models.ProviderCatalog, e models.ModelEntry) string {
 	var parts []string
 	parts = append(parts, e.ID)
-	if pc != nil && pc.Name != "" {
-		parts = append(parts, pc.Name)
-	}
 	if e.ContextWindow > 0 {
 		if e.ContextWindow >= 1_000_000 {
 			parts = append(parts, fmt.Sprintf("%.1fM ctx", float64(e.ContextWindow)/1_000_000))
 		} else {
 			parts = append(parts, fmt.Sprintf("%dK ctx", e.ContextWindow/1000))
 		}
-	}
-	if price := formatModelPrice(e); price != "" {
-		parts = append(parts, price+" /1M")
 	}
 	var caps []string
 	if e.Reasoning {
@@ -905,7 +930,7 @@ func (m *Model) openModelModal() tea.Cmd {
 		if pc == nil || len(pc.Models) == 0 {
 			continue
 		}
-		isConn := connected[pc.ID] || connected[pc.Protocol]
+		isConn := connected[pc.ID]
 		for _, env := range pc.Env {
 			if os.Getenv(env) != "" || store.APIKeys()[env] != "" {
 				isConn = true
@@ -946,7 +971,7 @@ func (m *Model) openModelModal() tea.Cmd {
 	if showOther && len(otherList) > 0 {
 		scopeText = "All providers"
 	}
-	sub := scopeText + " · Type to filter · Tab custom"
+	sub := scopeText
 	if cat.UpdatedAt == "" {
 		sub += " · Ctrl-R fetch catalog"
 	}

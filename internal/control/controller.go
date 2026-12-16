@@ -19,6 +19,7 @@ import (
 
 	"freehand/internal/attachments"
 	"freehand/internal/export"
+	"freehand/internal/gitflow"
 	"freehand/internal/hooks"
 	"freehand/internal/platform"
 	fhruntime "freehand/internal/runtime"
@@ -1690,7 +1691,10 @@ func (c *Controller) SaveMessages(recs []map[string]any) error {
 
 func (c *Controller) ImageFile(rawPath string) ([]byte, string, int, error) {
 	workdir := fhruntime.CfgString(c.Agent.Cfg, "workdir", c.CWD)
-	p := strings.TrimPrefix(rawPath, "file://")
+	p, pErr := platform.ParseFileURLOrPath(rawPath)
+	if pErr != nil {
+		return nil, "", 404, fmt.Errorf("no such image here")
+	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(workdir, p)
 	}
@@ -1707,6 +1711,9 @@ func (c *Controller) ImageFile(rawPath string) ([]byte, string, int, error) {
 				break
 			}
 		}
+	}
+	if !allowed && gitflow.InRelatedWorktree(workdir, resolved) {
+		allowed = true
 	}
 	if !allowed {
 		return nil, "", 404, fmt.Errorf("no such image here")

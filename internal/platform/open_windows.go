@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/windows"
 )
 
 // OpenBrowser opens url in the user's default browser on Windows.
@@ -16,9 +18,18 @@ func OpenBrowser(url string) error {
 	return exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
 }
 
-// OpenPath opens a file or directory using the Windows shell association.
+// OpenPath opens a file or directory using Windows ShellExecuteW (no cmd.exe shell parsing).
 func OpenPath(path string) error {
-	return exec.Command("cmd.exe", "/c", "start", "", path).Run()
+	clean := filepath.Clean(path)
+	verbPtr, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return err
+	}
+	filePtr, err := windows.UTF16PtrFromString(clean)
+	if err != nil {
+		return err
+	}
+	return windows.ShellExecute(0, verbPtr, filePtr, nil, nil, windows.SW_SHOWNORMAL)
 }
 
 // RevealPath highlights path in Windows Explorer.

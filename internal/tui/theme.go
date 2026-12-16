@@ -282,24 +282,35 @@ func GlamourStyle(p Palette) ansi.StyleConfig {
 	}
 }
 
-// RenderMarkdown renders markdown to ANSI lines wrapped safely at width columns.
+// RenderMarkdown renders markdown to ANSI lines wrapped safely at width columns,
+// using Unicode + 2D box-drawing LaTeX math.
 func RenderMarkdown(md string, p Palette, width int) []string {
+	styled, _ := RenderMarkdownWithMath(md, p, width, "unicode", "")
+	return styled
+}
+
+// RenderMarkdownWithMath renders markdown with hybrid math support, returning both
+// styled lines (possibly containing Sixel/Kitty graphics escapes) and plain Unicode fallback lines.
+func RenderMarkdownWithMath(md string, p Palette, width int, mathMode, customRenderer string) (styled []string, plain []string) {
 	if strings.TrimSpace(md) == "" {
-		return nil
+		return nil, nil
 	}
 	if width < 20 {
 		width = 20
 	}
+	cleaned, mathBlocks, mathInlines := ExtractMath(md)
 	r, err := glamour.NewTermRenderer(
 		glamour.WithStyles(GlamourStyle(p)),
 		glamour.WithWordWrap(width),
 	)
 	if err != nil {
-		return WrapText(md, width)
+		w := WrapText(md, width)
+		return w, w
 	}
-	out, err := r.Render(md)
+	out, err := r.Render(cleaned)
 	if err != nil {
-		return WrapText(md, width)
+		w := WrapText(md, width)
+		return w, w
 	}
 	out = strings.TrimRight(out, "\r\n")
 	lines := strings.Split(out, "\n")
@@ -309,10 +320,84 @@ func RenderMarkdown(md string, p Palette, width int) []string {
 	for len(lines) > 0 && strings.TrimSpace(xansi.Strip(lines[len(lines)-1])) == "" {
 		lines = lines[:len(lines)-1]
 	}
-	return lines
+
+	var expanded []string
+	var expandedPlain []string
+	for _, ln := range lines {
+		plainLn := strings.TrimSpace(xansi.Strip(ln))
+		if len(mathBlocks) > 0 {
+			var foundExpr string
+			var found bool
+			if expr, ok := mathBlocks[plainLn]; ok {
+				foundExpr, found = expr, true
+			} else {
+				for tok, expr := range mathBlocks {
+					if strings.Contains(plainLn, tok) {
+						foundExpr, found = expr, true
+						break
+					}
+				}
+			}
+			if found {
+				stLines, plLines := RenderDisplayMathHybrid(foundExpr, p, mathMode, customRenderer)
+				expanded = append(expanded, stLines...)
+				// Keep PlainLines aligned or padded cleanly for selection/scrollback
+				for i := range stLines {
+					if i < len(plLines) {
+						expandedPlain = append(expandedPlain, xansi.Strip(plLines[i]))
+					} else {
+						expandedPlain = append(expandedPlain, "")
+					}
+				}
+				if len(plLines) > len(stLines) {
+					for i := len(stLines); i < len(plLines); i++ {
+						expanded = append(expanded, "")
+						expandedPlain = append(expandedPlain, xansi.Strip(plLines[i]))
+					}
+				}
+				continue
+			}
+		}
+		if len(mathInlines) > 0 {
+			pl := xansi.Strip(ln)
+			for tok, expr := range mathInlines {
+				if strings.Contains(ln, tok) {
+					rendered := RenderInlineMath(expr)
+					ln = strings.ReplaceAll(ln, tok, StyleFG(p.Code).Render(rendered))
+					pl = strings.ReplaceAll(pl, tok, rendered)
+				}
+			}
+			expanded = append(expanded, ln)
+			expandedPlain = append(expandedPlain, pl)
+			continue
+		}
+		expanded = append(expanded, ln)
+		expandedPlain = append(expandedPlain, xansi.Strip(ln))
+	}
+
+	var wrappedStyled, wrappedPlain []string
+	for idx, ln := range expanded {
+		pl := ""
+		if idx < len(expandedPlain) {
+			pl = expandedPlain[idx]
+		}
+		if IsGraphicsLine(ln) || xansi.StringWidth(ln) <= width {
+			wrappedStyled = append(wrappedStyled, ln)
+			wrappedPlain = append(wrappedPlain, pl)
+			continue
+		}
+		hw := xansi.Hardwrap(xansi.Wordwrap(ln, width, ""), width, false)
+		parts := strings.Split(strings.TrimRight(hw, "\r\n"), "\n")
+		for _, pt := range parts {
+			wrappedStyled = append(wrappedStyled, pt)
+			wrappedPlain = append(wrappedPlain, xansi.Strip(pt))
+		}
+	}
+	return wrappedStyled, wrappedPlain
 }
 
-// WrapText wraps plain text on grapheme cluster boundaries respecting CJK/emoji widths.
+// WrapText wraps text on word boundaries respecting ANSI sequences and CJK/emoji widths,
+// hard-wrapping any single token wider than width.
 func WrapText(s string, width int) []string {
 	if width <= 0 {
 		return []string{s}
@@ -324,25 +409,19 @@ func WrapText(s string, width int) []string {
 			out = append(out, "")
 			continue
 		}
-		if uniseg.StringWidth(raw) <= width {
+		if uniseg.StringWidth(xansi.Strip(raw)) <= width {
 			out = append(out, raw)
 			continue
 		}
-		var cur strings.Builder
-		curW := 0
-		gr := uniseg.NewGraphemes(raw)
-		for gr.Next() {
-			cluster := gr.Str()
-			cw := uniseg.StringWidth(cluster)
-			if curW+cw > width && curW > 0 {
-				out = append(out, cur.String())
-				cur.Reset()
-				curW = 0
+		ww := xansi.Wordwrap(raw, width, "")
+		for _, seg := range strings.Split(ww, "\n") {
+			if uniseg.StringWidth(xansi.Strip(seg)) <= width {
+				out = append(out, seg)
+				continue
 			}
-			cur.WriteString(cluster)
-			curW += cw
+			hw := xansi.Hardwrap(seg, width, false)
+			out = append(out, strings.Split(hw, "\n")...)
 		}
-		out = append(out, cur.String())
 	}
 	return out
 }

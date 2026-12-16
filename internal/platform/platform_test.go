@@ -160,3 +160,17 @@ func TestLocalIPC(t *testing.T) {
 	// Avoid unused import warnings if net.Conn check needed
 	var _ net.Conn = conn
 }
+
+func TestParseFileURLOrPath(t *testing.T) {
+	p, err := ParseFileURLOrPath("file:///C:/Users/demo/my%20file.png")
+	if err != nil || p != "C:/Users/demo/my file.png" {
+		t.Fatalf("expected C:/Users/demo/my file.png, got %q err=%v", p, err)
+	}
+	p2, err := ParseFileURLOrPath("file:///tmp/test.png")
+	if err != nil || p2 != "/tmp/test.png" {
+		t.Fatalf("expected /tmp/test.png, got %q err=%v", p2, err)
+	}
+	if _, err := ParseFileURLOrPath("   "); err == nil {
+		t.Fatalf("expected error on blank path")
+	}
+}

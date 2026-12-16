@@ -143,53 +143,42 @@ func Inside(root, raw string, mustExist bool) (string, error) {
 
 // InRelatedWorktree checks whether path resides inside another registered live worktree of cwd's git repo.
 func InRelatedWorktree(cwd, path string) bool {
-	cmd := exec.Command("git", "-c", "core.fsmonitor=false", "worktree", "list", "--porcelain", "-z")
-	cmd.Dir = cwd
-	out, err := cmd.Output()
-	if err != nil || !bytes.HasSuffix(out, []byte("\x00\x00")) {
-		return false
-	}
-	absPath, _ := filepath.EvalSymlinks(path)
-	if absPath == "" {
-		absPath = path
-	}
-	for _, blk := range strings.Split(string(out), "\x00\x00") {
-		var wt string
-		bare := false
-		for _, field := range strings.Split(blk, "\x00") {
-			if strings.HasPrefix(field, "worktree ") {
-				wt = strings.TrimPrefix(field, "worktree ")
-			} else if field == "bare" || field == "prunable" {
-				bare = true
-			}
-		}
-		if wt == "" || bare {
-			continue
-		}
-		wtRes, _ := filepath.EvalSymlinks(wt)
-		if wtRes == "" {
-			wtRes = wt
-		}
-		rel, rErr := filepath.Rel(wtRes, absPath)
-		if rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
+	return gitflow.InRelatedWorktree(cwd, path)
 }
 
 func (w *Workbench) IdleFolder(cwd string, checkTerms bool) error {
-	absCWD, _ := filepath.Abs(cwd)
+	var running []string
 	if checkTerms {
 		w.mu.RLock()
 		for _, t := range w.Terminals {
-			tCWD, _ := filepath.Abs(t.CWD)
-			if tCWD == absCWD && t.Running() {
-				w.mu.RUnlock()
-				return &WorkbenchError{Status: 409, Code: "workbench", Message: "Close terminals in this working folder before moving or removing it."}
+			if t.Running() {
+				running = append(running, t.CWD)
 			}
 		}
 		w.mu.RUnlock()
+	}
+	return w.checkFolderIdle(cwd, running)
+}
+
+func (w *Workbench) idleFolderLocked(cwd string, checkTerms bool) error {
+	var running []string
+	if checkTerms {
+		for _, t := range w.Terminals {
+			if t.Running() {
+				running = append(running, t.CWD)
+			}
+		}
+	}
+	return w.checkFolderIdle(cwd, running)
+}
+
+func (w *Workbench) checkFolderIdle(cwd string, runningTermCWDs []string) error {
+	absCWD, _ := filepath.Abs(cwd)
+	for _, tc := range runningTermCWDs {
+		tCWD, _ := filepath.Abs(tc)
+		if tCWD == absCWD {
+			return &WorkbenchError{Status: 409, Code: "workbench", Message: "Close terminals in this working folder before moving or removing it."}
+		}
 	}
 	for _, rec := range session.AllSessions() {
 		scwd, _ := rec["cwd"].(string)
@@ -618,7 +607,7 @@ func (w *Workbench) Post(action string, data map[string]any) (map[string]any, er
 		if err != nil {
 			return nil, err
 		}
-		if err := w.IdleFolder(p, true); err != nil {
+		if err := w.idleFolderLocked(p, true); err != nil {
 			return nil, err
 		}
 		_ = platform.RemoveAll(p)
@@ -826,12 +815,21 @@ func (w *Workbench) postGit(cwd string, data map[string]any) (map[string]any, er
 		}
 		return gitflow.MergeBack(root)
 	case "switch":
+		if err := validateGitBranchRef(root, ref); err != nil {
+			return nil, err
+		}
 		out, err := runGitCmd(root, "switch", ref)
 		return map[string]any{"output": out}, err
 	case "branch":
+		if err := validateGitBranchRef(root, ref); err != nil {
+			return nil, err
+		}
 		out, err := runGitCmd(root, "switch", "-c", ref)
 		return map[string]any{"output": out}, err
 	case "merge":
+		if err := validateGitBranchRef(root, ref); err != nil {
+			return nil, err
+		}
 		out, err := runGitCmd(root, "merge", "--no-edit", ref)
 		return map[string]any{"output": out}, err
 	case "fetch":
@@ -1090,9 +1088,28 @@ func gitStatus(cwd string) (map[string]any, error) {
 	}, nil
 }
 
+func validateGitBranchRef(root, ref string) error {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, "-") {
+		return &WorkbenchError{Status: 400, Message: "Invalid branch name."}
+	}
+	if _, err := runGitCmd(root, "check-ref-format", "--branch", ref); err != nil {
+		return &WorkbenchError{Status: 400, Message: "Invalid branch name."}
+	}
+	return nil
+}
+
 func runGitCmd(cwd string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-c", "core.fsmonitor=false", "-c", "credential.interactive=false"}, args...)...)
 	cmd.Dir = cwd
+	var env []string
+	for _, e := range os.Environ() {
+		k, _, _ := strings.Cut(e, "=")
+		if !strings.HasPrefix(strings.ToUpper(k), "GIT_") {
+			env = append(env, e)
+		}
+	}
+	cmd.Env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_LITERAL_PATHSPECS=1")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

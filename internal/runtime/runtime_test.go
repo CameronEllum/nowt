@@ -381,3 +381,24 @@ func TestChatVendorQuirksAndAnthropicSSE(t *testing.T) {
 		t.Fatalf("expected Mistral Done. bridge, got %+v", bridge)
 	}
 }
+
+func TestVendorSessionHeaders(t *testing.T) {
+	ag := NewAgent(t.TempDir())
+	ag.Meta["session_id"] = "sess-opencode-123"
+	ag.Cfg["headers"] = map[string]any{"x-custom": "ok"}
+
+	req1, _ := http.NewRequest(http.MethodPost, "https://opencode.ai/zen/go/v1/chat/completions", nil)
+	applyVendorSessionHeaders(req1, req1.URL.String(), ag)
+	if got := req1.Header.Get("x-opencode-session"); got != "sess-opencode-123" {
+		t.Fatalf("expected x-opencode-session header, got %q", got)
+	}
+	if got := req1.Header.Get("x-custom"); got != "ok" {
+		t.Fatalf("expected custom header, got %q", got)
+	}
+
+	req2, _ := http.NewRequest(http.MethodPost, "https://openrouter.ai/api/v1/chat/completions", nil)
+	applyVendorSessionHeaders(req2, req2.URL.String(), ag)
+	if got := req2.Header.Get("x-session-id"); got != "sess-opencode-123" {
+		t.Fatalf("expected x-session-id header for openrouter, got %q", got)
+	}
+}

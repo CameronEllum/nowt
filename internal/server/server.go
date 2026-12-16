@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -1060,12 +1061,20 @@ func (s *Server) handlePOST(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, BodyMax)
-	var data map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
-		data = map[string]any{}
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
+		s.replyJSON(w, 400, map[string]any{"error": "Could not read request body.", "code": "bad_request"})
+		return
 	}
-	if data == nil {
-		data = map[string]any{}
+	data := map[string]any{}
+	if len(bytes.TrimSpace(rawBody)) > 0 {
+		if err := json.Unmarshal(rawBody, &data); err != nil {
+			s.replyJSON(w, 400, map[string]any{"error": "Invalid JSON.", "code": "invalid_json"})
+			return
+		}
+		if data == nil {
+			data = map[string]any{}
+		}
 	}
 
 	parts := splitPath(r.URL.Path)
@@ -1658,9 +1667,20 @@ func (s *Server) locationFromQuery(q map[string]string) string {
 		return ""
 	}
 	if q["cwd"] != "" {
-		return q["cwd"]
+		if validDir(q["cwd"]) {
+			return q["cwd"]
+		}
+		return ""
 	}
 	return s.Hub.CWD()
+}
+
+func validDir(p string) bool {
+	if p == "" {
+		return false
+	}
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
 }
 
 func (s *Server) locationFromMap(m map[string]any) string {
@@ -1677,18 +1697,11 @@ func (s *Server) locationFromMap(m map[string]any) string {
 }
 
 func linkedFile(c *control.Controller, raw string) (string, error) {
-	if raw == "" {
+	p, pErr := platform.ParseFileURLOrPath(raw)
+	if pErr != nil {
 		return "", newAPIError(400, "That is not a local file path.", "error")
 	}
-	if strings.HasPrefix(strings.ToLower(raw), "file:") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return "", newAPIError(400, "That is not a local file path.", "error")
-		}
-		raw = u.Path
-	}
 	workdir := fhruntime.CfgString(c.Agent.Cfg, "workdir", c.CWD)
-	p := raw
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(workdir, p)
 	}
@@ -1830,7 +1843,7 @@ func modelsReply(cfg map[string]any, list []map[string]string) map[string]any {
 }
 
 func listFiles(cwd, q string) []string {
-	if cwd == "" {
+	if !validDir(cwd) {
 		return []string{}
 	}
 	var names []string
@@ -1846,7 +1859,11 @@ func listFiles(cwd, q string) []string {
 			}
 		}
 	} else {
+		deadline := time.Now().Add(2 * time.Second)
 		_ = filepath.WalkDir(cwd, func(p string, d os.DirEntry, wErr error) error {
+			if time.Now().After(deadline) {
+				return filepath.SkipAll
+			}
 			if wErr != nil {
 				return nil
 			}

@@ -135,7 +135,20 @@ func TestServerSecurityAndStaticAndAPI(t *testing.T) {
 		return res.StatusCode, parsed
 	}
 
-	// 5. /api/state, /api/auth/plugins, /api/workbench/health
+	// 5. Malformed JSON POST -> 400 invalid_json
+	req, _ = http.NewRequest("POST", baseURL+"/api/settings", strings.NewReader("{bad json"))
+	req.Header.Set("Authorization", "Bearer "+srv.Hub.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("malformed json post failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on malformed JSON POST, got %d", resp.StatusCode)
+	}
+
+	// 6. /api/state, /api/auth/plugins, /api/workbench/health
 	st, state := doJSON("GET", "/api/state", nil)
 	if st != 200 || state["cwd"] == nil {
 		t.Fatalf("unexpected /api/state: %d %v", st, state)

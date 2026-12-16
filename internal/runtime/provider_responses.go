@@ -295,6 +295,7 @@ func (p *ResponsesProvider) sendHTTP(ctx context.Context, agent *Agent, cred Res
 			req.Header.Set("session_id", sid)
 		}
 	}
+	applyVendorSessionHeaders(req, endpoint, agent)
 	applyCredAuth(req, cred)
 
 	client := newHTTPClientForURL(endpoint)

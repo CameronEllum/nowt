@@ -397,16 +397,20 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 		} else {
 			lines = append(lines, "")
 		}
-		hint := "↑/↓ move · Enter select · Esc cancel"
+		var hintParts []string
 		if m.AllowCustom {
-			hint += " · Tab custom"
+			hintParts = append(hintParts, "Tab custom")
 		}
 		for _, k := range m.orderedExtraKeys() {
 			if desc := m.ExtraKeys[k]; desc != "" {
-				hint += fmt.Sprintf(" · %s %s", k, desc)
+				hintParts = append(hintParts, fmt.Sprintf("%s %s", k, desc))
 			}
 		}
-		lines = append(lines, StyleFG(p.Dim).Render(xansi.Truncate(hint, innerW, "…")))
+		if len(hintParts) > 0 {
+			lines = append(lines, StyleFG(p.Dim).Render(xansi.Truncate(strings.Join(hintParts, " · "), innerW, "…")))
+		} else {
+			lines = append(lines, "")
+		}
 
 	case ModalConfirm:
 		if m.Body != "" {

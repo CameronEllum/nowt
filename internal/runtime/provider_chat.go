@@ -200,13 +200,7 @@ func (p *ChatProvider) SendToEndpoint(ctx context.Context, agent *Agent, cred Re
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", agent.UserAgent)
-	u, _ := url.Parse(endpoint)
-	host := strings.ToLower(u.Hostname())
-	if strings.Contains(host, "openrouter.ai") {
-		if sid, _ := agent.Meta["session_id"].(string); sid != "" {
-			req.Header.Set("x-session-id", sid)
-		}
-	}
+	applyVendorSessionHeaders(req, endpoint, agent)
 	for k, v := range extraHeaders {
 		req.Header.Set(k, v)
 	}

@@ -434,6 +434,7 @@ func (p *AnthropicProvider) Send(ctx context.Context, agent *Agent, cred Resolve
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", agent.UserAgent)
 	req.Header.Set("anthropic-version", anthropicVersion)
+	applyVendorSessionHeaders(req, endpoint, agent)
 	if cred.Kind == "google" || cred.Plugin != nil {
 		applyCredAuth(req, cred)
 	} else if cred.Token != "" {

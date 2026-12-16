@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -790,6 +791,33 @@ func applyCredAuth(req *http.Request, cred ResolvedCred) {
 	}
 	if cred.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+cred.Token)
+	}
+}
+
+func applyVendorSessionHeaders(req *http.Request, endpoint string, agent *Agent) {
+	if req == nil || agent == nil {
+		return
+	}
+	sid, _ := agent.Meta["session_id"].(string)
+	if sid == "" && agent.Root != "" {
+		sid = filepath.Base(agent.Root)
+	}
+	u, _ := url.Parse(endpoint)
+	host := strings.ToLower(u.Hostname())
+	if sid != "" {
+		if host == "opencode.ai" || strings.HasSuffix(host, ".opencode.ai") {
+			req.Header.Set("x-opencode-session", sid)
+		}
+		if strings.Contains(host, "openrouter.ai") {
+			req.Header.Set("x-session-id", sid)
+		}
+	}
+	if hdrs, ok := agent.Cfg["headers"].(map[string]any); ok {
+		for k, v := range hdrs {
+			if s, ok := v.(string); ok && k != "" && s != "" {
+				req.Header.Set(k, s)
+			}
+		}
 	}
 }
 

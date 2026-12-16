@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -23,6 +25,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	xansi "github.com/charmbracelet/x/ansi"
 )
 
 type agentEventMsg struct {
@@ -67,6 +70,11 @@ type catalogRefreshDoneMsg struct {
 	Reopen bool
 }
 
+type copiedMsg struct {
+	Chars int
+	Err   error
+}
+
 type tickMsg struct {
 	At time.Time
 }
@@ -107,9 +115,14 @@ type Model struct {
 	PendingEsc   time.Time
 	TurnRetryID  int
 
-	DragActive bool
-	DragStartY int
-	DragStartX int
+	DragActive     bool
+	HasSelection   bool
+	DragStartY     int
+	DragStartX     int
+	DragEndY       int
+	DragEndX       int
+	CopyToast      string
+	CopyToastUntil time.Time
 
 	program  *tea.Program
 	quitting bool
@@ -141,6 +154,8 @@ func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
 		MouseEnabled: mouse,
 		BarKind:      barKind,
 	}
+	m.Doc.MathMode = fhruntime.CfgString(cfg, "math_mode", "auto")
+	m.Doc.MathRendererCmd = fhruntime.CfgString(cfg, "math_renderer_cmd", "")
 	m.appendWelcomeBanner()
 	m.replaySessionHistory()
 	return m
@@ -308,6 +323,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.followBottom()
 		return m, nil
 
+	case copiedMsg:
+		if msg.Err != nil {
+			m.CopyToast = "Copy failed: " + msg.Err.Error()
+		} else {
+			m.CopyToast = fmt.Sprintf("Copied %d chars", msg.Chars)
+		}
+		m.CopyToastUntil = time.Now().Add(2 * time.Second)
+		return m, tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return tickMsg{At: t} })
+
 	case agentEventMsg:
 		m.handleAgentEvent(msg.Kind, msg.Data)
 		return m, nil
@@ -315,16 +339,22 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case turnDoneMsg:
 		m.Busy = false
 		m.Activity = ""
-		if txt := strings.TrimSpace(m.StreamReply.String()); txt != "" {
-			m.Doc.AppendReply(txt)
-			m.StreamReply.Reset()
+		flushed := strings.TrimSpace(m.StreamReply.String())
+		m.StreamReply.Reset()
+		ok := msg.Status == "replied" || msg.Status == "done"
+		if flushed != "" {
+			m.Doc.AppendReply(flushed)
+		} else if ok && strings.TrimSpace(msg.Summary) != "" {
+			m.Doc.AppendReply(strings.TrimSpace(msg.Summary))
 		}
 		dur := msg.Dur
 		if dur <= 0 && !m.TurnStart.IsZero() {
 			dur = time.Since(m.TurnStart)
 		}
-		ok := msg.Status == "replied" || msg.Status == "done"
-		note := msg.Summary
+		note := ""
+		if !ok {
+			note = msg.Summary
+		}
 		if msg.Err != nil {
 			ok = false
 			note = msg.Err.Error()
@@ -354,6 +384,23 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 	switch kind {
 	case "model_call":
 		m.Activity = "Thinking"
+	case "stream":
+		evName, _ := data["event"].(string)
+		evData, _ := data["data"].(map[string]any)
+		switch evName {
+		case "response.output_text.delta":
+			m.Activity = "Writing"
+			if delta, _ := evData["delta"].(string); delta != "" {
+				m.StreamReply.WriteString(delta)
+			}
+		case "response.reasoning_summary_text.delta", "response.reasoning_summary_part.added":
+			m.Activity = "Reasoning"
+			if m.ShowThinking {
+				if delta, _ := evData["delta"].(string); delta != "" && strings.Contains(delta, "\n") {
+					m.Doc.AppendNotice("thinking: "+truncateLabel(delta, 140), false)
+				}
+			}
+		}
 	case "reasoning":
 		m.Activity = "Reasoning"
 		if m.ShowThinking {
@@ -369,21 +416,43 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 			m.StreamReply.WriteString(delta)
 		}
 	case "tool_start":
-		tool, _ := data["tool"].(string)
+		tool, _ := data["name"].(string)
+		if tool == "" {
+			tool, _ = data["tool"].(string)
+		}
 		m.Activity = "Running " + tool
 		if txt := strings.TrimSpace(m.StreamReply.String()); txt != "" {
 			m.Doc.AppendReply(txt)
 			m.StreamReply.Reset()
 		}
 	case "tool_end":
-		tool, _ := data["tool"].(string)
-		outStr, _ := data["output"].(string)
+		tool, _ := data["name"].(string)
+		if tool == "" {
+			tool, _ = data["tool"].(string)
+		}
+		args, _ := data["args"].(map[string]any)
+		outStr, _ := data["result"].(string)
+		if outStr == "" {
+			outStr, _ = data["output"].(string)
+		}
 		if tool == "bash" || tool == "shell" {
 			cmdStr, _ := data["command"].(string)
+			if cmdStr == "" && args != nil {
+				cmdStr, _ = args["command"].(string)
+			}
 			exit := int(jsonFloat(data["exit"]))
+			if exit == 0 {
+				if st, _ := data["status"].(string); st != "" {
+					exit = parseExitFromOutput(st)
+				}
+			}
+			if exit == 0 {
+				exit = parseExitFromOutput(outStr)
+			}
 			m.Doc.AppendCommand(cmdStr, outStr, exit)
 		} else {
-			m.Doc.AppendToolResult(tool, outStr, data["ok"] != false)
+			ok := data["ok"] != false && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(outStr)), "error:")
+			m.Doc.AppendToolResult(tool, outStr, ok)
 		}
 	case "transcript_edit", "context_edit":
 		before := jsonFloat(data["before_pct"])
@@ -403,6 +472,13 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 			m.Activity = "Retrying"
 			m.Doc.AppendNotice("Retrying: "+truncateLabel(msgStr, 100), false)
 		}
+	case "delivered":
+		if data["steered"] == true {
+			if txt, _ := data["text"].(string); txt != "" {
+				m.TurnCount++
+				m.Doc.AppendUserBand(txt, m.TurnCount)
+			}
+		}
 	case "steered":
 		if txt, _ := data["text"].(string); txt != "" {
 			m.TurnCount++
@@ -410,6 +486,28 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 		}
 	}
 	m.followBottom()
+}
+
+var exitBracketRe = regexp.MustCompile(`\[exit (\d+)`)
+
+func parseExitFromOutput(out string) int {
+	matches := exitBracketRe.FindAllStringSubmatch(out, -1)
+	if len(matches) > 0 {
+		if n, err := strconv.Atoi(matches[len(matches)-1][1]); err == nil {
+			return n
+		}
+	}
+	trim := strings.TrimSpace(out)
+	if strings.HasPrefix(trim, "exit ") {
+		rest := strings.TrimPrefix(trim, "exit ")
+		fields := strings.FieldsFunc(rest, func(r rune) bool { return r < '0' || r > '9' })
+		if len(fields) > 0 {
+			if n, err := strconv.Atoi(fields[0]); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
 }
 
 func (m *Model) agentObserver() func(kind string, data map[string]any) {
@@ -424,32 +522,59 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if m.Modal != nil {
 		return m, nil
 	}
+	_, _, _, vpH := m.layoutChrome()
+	docLen := m.Doc.LineCount()
+	scroll := m.effectiveScroll(vpH, docLen)
+
 	switch msg.Button {
 	case tea.MouseButtonWheelUp:
 		m.scrollBy(-3)
+		return m, nil
 	case tea.MouseButtonWheelDown:
 		m.scrollBy(3)
-	case tea.MouseButtonLeft:
-		vpH := m.viewportHeight()
-		docLine := m.ScrollY + msg.Y
-		switch msg.Action {
-		case tea.MouseActionPress:
-			if msg.Y < vpH {
-				m.DragActive = true
-				m.DragStartY = docLine
-				m.DragStartX = msg.X
+		return m, nil
+	}
+
+	docLine := scroll + msg.Y
+	if docLine < 0 {
+		docLine = 0
+	}
+	if docLen > 0 && docLine >= docLen {
+		docLine = docLen - 1
+	}
+
+	switch msg.Action {
+	case tea.MouseActionPress:
+		if msg.Button == tea.MouseButtonLeft && msg.Y < vpH {
+			m.DragActive = true
+			m.HasSelection = true
+			m.DragStartY = docLine
+			m.DragStartX = msg.X
+			m.DragEndY = docLine
+			m.DragEndX = msg.X
+		}
+	case tea.MouseActionMotion:
+		if m.DragActive {
+			m.DragEndY = docLine
+			m.DragEndX = msg.X
+		}
+	case tea.MouseActionRelease:
+		if m.DragActive {
+			m.DragActive = false
+			m.DragEndY = docLine
+			m.DragEndX = msg.X
+			if m.DragStartY == m.DragEndY && m.DragStartX == m.DragEndX {
+				m.HasSelection = false
+				return m, nil
 			}
-		case tea.MouseActionRelease:
-			if m.DragActive {
-				m.DragActive = false
-				if docLine != m.DragStartY || msg.X != m.DragStartX {
-					sel := m.Doc.ExtractRange(m.DragStartY, m.DragStartX, docLine, msg.X)
-					if strings.TrimSpace(sel) != "" {
-						if err := platform.CopyText(sel); err == nil {
-							m.Doc.AppendNotice("Copied selection to clipboard.", true)
-						}
-					}
-				}
+			sel := m.Doc.ExtractRange(m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX)
+			if strings.TrimSpace(sel) == "" {
+				m.HasSelection = false
+				return m, nil
+			}
+			return m, func() tea.Msg {
+				err := platform.CopyText(sel)
+				return copiedMsg{Chars: len([]rune(sel)), Err: err}
 			}
 		}
 	}
@@ -532,6 +657,17 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Global shortcuts
 	switch key {
 	case "ctrl+c":
+		if m.HasSelection && !m.Busy {
+			sel := m.Doc.ExtractRange(m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX)
+			m.HasSelection = false
+			if strings.TrimSpace(sel) != "" {
+				return m, func() tea.Msg {
+					err := platform.CopyText(sel)
+					return copiedMsg{Chars: len([]rune(sel)), Err: err}
+				}
+			}
+			return m, nil
+		}
 		if m.Busy {
 			m.Agent.Cancel()
 			m.Doc.AppendNotice("Cancelling current turn…", false)
@@ -549,6 +685,10 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "esc":
+		if m.HasSelection {
+			m.HasSelection = false
+			return m, nil
+		}
 		if len(m.Input.Completions) > 0 {
 			m.Input.Completions = nil
 			m.Input.CompKind = ""
@@ -1062,42 +1202,15 @@ func (m *Model) View() string {
 	}
 
 	p := m.Palette
-	compLines := m.Input.RenderLines(m.Width, p, "Ask anything… (/help, @file, !shell)", !m.SearchMode)
-	if m.SearchMode {
-		matchNote := ""
-		if line, cur, total := m.Doc.NextMatch(0); total > 0 && line >= 0 {
-			matchNote = fmt.Sprintf("  (%d/%d matches)", cur, total)
-		} else if m.SearchQuery != "" {
-			matchNote = "  (0 matches)"
-		}
-		compLines = []string{
-			StyleFG(p.Rule).Render(strings.Repeat("─", m.Width)),
-			" " + StyleFGBold(p.Accent).Render("Search: ") + StyleFG(p.Text).Render(m.SearchQuery) + lipgloss.NewStyle().Reverse(true).Render(" ") + StyleFG(p.Dim).Render(matchNote),
-			StyleFG(p.Rule).Render(strings.Repeat("─", m.Width)),
+	compLines, activityLines, footerLine, vpH := m.layoutChrome()
+
+	docLines := append([]string(nil), m.Doc.Lines()...)
+	if streamTxt := strings.TrimSpace(m.StreamReply.String()); streamTxt != "" {
+		for _, wl := range WrapText(streamTxt, maxInt(16, m.Width-4)) {
+			docLines = append(docLines, "  "+StyleFG(p.Text).Render(wl))
 		}
 	}
-
-	footerLine := m.renderFooter()
-	activityLines := m.renderActivity()
-
-	reserved := len(compLines) + 1 + len(activityLines)
-	vpH := m.Height - reserved
-	if vpH < 3 {
-		vpH = 3
-	}
-
-	docLines := m.Doc.Lines()
-	maxScroll := len(docLines) - vpH
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	scroll := m.ScrollY
-	if m.Follow || scroll > maxScroll {
-		scroll = maxScroll
-	}
-	if scroll < 0 {
-		scroll = 0
-	}
+	scroll := m.effectiveScroll(vpH, len(docLines))
 
 	matchSet := m.Doc.MatchSet()
 	viewLines := make([]string, vpH)
@@ -1105,6 +1218,11 @@ func (m *Model) View() string {
 		idx := scroll + i
 		if idx < len(docLines) {
 			ln := docLines[idx]
+			if m.HasSelection && idx < m.Doc.LineCount() {
+				if hl, ok := highlightSelectionLine(m.Doc.PlainLine(idx), idx, m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX, p); ok {
+					ln = hl
+				}
+			}
 			if m.SearchMode && matchSet[idx] {
 				ln = StyleFGBold(p.Warn).Render("▸") + " " + ln
 			}
@@ -1119,6 +1237,17 @@ func (m *Model) View() string {
 	all = append(all, activityLines...)
 	all = append(all, compLines...)
 	all = append(all, footerLine)
+	for i, ln := range all {
+		if IsGraphicsLine(ln) {
+			all[i] = ln
+			continue
+		}
+		ln = strings.ReplaceAll(ln, "\n", " ")
+		if m.Width > 0 {
+			ln = xansi.Truncate(ln, m.Width, "")
+		}
+		all[i] = ln
+	}
 	return strings.Join(all, "\n")
 }
 
@@ -1168,6 +1297,9 @@ func (m *Model) renderFooter() string {
 	if m.Input.ViEnabled {
 		left += StyleFG(p.Rule).Render(" · ") + StyleFG(p.Code).Render("vi:"+m.Input.ViMode)
 	}
+	if m.CopyToast != "" && time.Now().Before(m.CopyToastUntil) {
+		left += StyleFG(p.Rule).Render(" · ") + StyleFG(p.OK).Render(m.CopyToast)
+	}
 
 	used := jsonFloat(m.Agent.Meta["last_input_tokens"])
 	win := float64(contextWindowFor(m.Agent.Cfg, model))
@@ -1192,12 +1324,77 @@ func (m *Model) renderFooter() string {
 	return left + strings.Repeat(" ", gap) + right
 }
 
-func (m *Model) viewportHeight() int {
-	h := m.Height - 5
-	if h < 3 {
-		return 3
+func (m *Model) layoutChrome() (compLines, activityLines []string, footerLine string, vpH int) {
+	p := m.Palette
+	compLines = m.Input.RenderLines(m.Width, p, "Ask anything… (/help, @file, !shell)", !m.SearchMode)
+	if m.SearchMode {
+		matchNote := ""
+		if line, cur, total := m.Doc.NextMatch(0); total > 0 && line >= 0 {
+			matchNote = fmt.Sprintf("  (%d/%d matches)", cur, total)
+		} else if m.SearchQuery != "" {
+			matchNote = "  (0 matches)"
+		}
+		compLines = []string{
+			StyleFG(p.Rule).Render(strings.Repeat("─", m.Width)),
+			" " + StyleFGBold(p.Accent).Render("Search: ") + StyleFG(p.Text).Render(m.SearchQuery) + lipgloss.NewStyle().Reverse(true).Render(" ") + StyleFG(p.Dim).Render(matchNote),
+			StyleFG(p.Rule).Render(strings.Repeat("─", m.Width)),
+		}
 	}
-	return h
+	footerLine = m.renderFooter()
+	activityLines = m.renderActivity()
+	reserved := len(compLines) + 1 + len(activityLines)
+	vpH = m.Height - reserved
+	if vpH < 3 {
+		vpH = 3
+	}
+	return compLines, activityLines, footerLine, vpH
+}
+
+func (m *Model) effectiveScroll(vpH, totalLines int) int {
+	maxScroll := totalLines - vpH
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	scroll := m.ScrollY
+	if m.Follow || scroll > maxScroll {
+		scroll = maxScroll
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	return scroll
+}
+
+func highlightSelectionLine(plainLine string, lineIdx, sY, sX, eY, eX int, p Palette) (string, bool) {
+	if sY > eY || (sY == eY && sX > eX) {
+		sY, eY = eY, sY
+		sX, eX = eX, sX
+	}
+	if lineIdx < sY || lineIdx > eY {
+		return "", false
+	}
+	runes := []rune(plainLine)
+	start := 0
+	end := len(runes)
+	if lineIdx == sY && sX > 0 {
+		start = sX
+		if start > len(runes) {
+			start = len(runes)
+		}
+	}
+	if lineIdx == eY && eX >= 0 && eX+1 < len(runes) {
+		end = eX + 1
+	}
+	if end <= start {
+		return "", false
+	}
+	selStyle := lipgloss.NewStyle().Background(lipgloss.Color(p.Accent)).Foreground(lipgloss.Color(p.Band))
+	return StyleFG(p.Text).Render(string(runes[:start])) + selStyle.Render(string(runes[start:end])) + StyleFG(p.Text).Render(string(runes[end:])), true
+}
+
+func (m *Model) viewportHeight() int {
+	_, _, _, vpH := m.layoutChrome()
+	return vpH
 }
 
 func (m *Model) scrollBy(delta int) {

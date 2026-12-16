@@ -4,6 +4,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	fhruntime "freehand/internal/runtime"
+	tea "github.com/charmbracelet/bubbletea"
+	xansi "github.com/charmbracelet/x/ansi"
 )
 
 func TestThemeAndBrandAndMeter(t *testing.T) {
@@ -185,9 +189,9 @@ func TestInputModelTokensShellAndCompletions(t *testing.T) {
 
 	sel := NewSelectModal("test", "Pick", "Connected providers", []SelectOption{
 		{Header: true, Label: "OpenCode Go", Tag: "● connected"},
-		{ID: "a", Label: "DeepSeek V4.1 Flash", Right: "$0.14/$0.28", FooterDetail: "deepseek-v4.1-flash · OpenCode Go · 128K ctx", Searchable: "opencode-go deepseek-v4.1-flash"},
+		{ID: "a", Label: "DeepSeek V4.1 Flash", Right: "$0.14/$0.28", FooterDetail: "deepseek-v4.1-flash · 128K ctx", Searchable: "opencode-go deepseek-v4.1-flash"},
 		{Header: true, Label: "OpenAI"},
-		{ID: "b", Label: "GPT-6.1 Sol", Right: "$2/$10", FooterDetail: "gpt-6.1-sol · OpenAI", Searchable: "openai gpt-6.1-sol"},
+		{ID: "b", Label: "GPT-6.1 Sol", Right: "$2/$10", FooterDetail: "gpt-6.1-sol", Searchable: "openai gpt-6.1-sol"},
 	}, true, nil)
 	sel.Compact = false
 	sel.ShowDetailStrip = true
@@ -203,8 +207,11 @@ func TestInputModelTokensShellAndCompletions(t *testing.T) {
 			t.Fatalf("expected 100%% deterministic render (no ctrl hint flicker)")
 		}
 	}
-	if !strings.Contains(r1, "$0.14/$0.28") || !strings.Contains(r1, "deepseek-v4.1-flash · OpenCode Go") {
+	if !strings.Contains(r1, "$0.14/$0.28") || !strings.Contains(r1, "deepseek-v4.1-flash · 128K ctx") {
 		t.Fatalf("expected price column and focused detail strip in render:\n%s", r1)
+	}
+	if strings.Contains(r1, "↑/↓ move") || strings.Contains(r1, "Esc cancel") {
+		t.Fatalf("expected redundant navigation hints removed from modal footer:\n%s", r1)
 	}
 	linesBefore := len(strings.Split(r1, "\n"))
 
@@ -220,5 +227,129 @@ func TestInputModelTokensShellAndCompletions(t *testing.T) {
 	linesAfter := len(strings.Split(sel.Render(90, 30, DarkPalette), "\n"))
 	if linesBefore != linesAfter {
 		t.Fatalf("expected fixed modal height across filter: before=%d after=%d", linesBefore, linesAfter)
+	}
+}
+
+func TestStreamReplyAndViewportClipping(t *testing.T) {
+	t.Setenv("FREEHAND_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["model"] = "deepseek-v4.1-flash"
+	ag.Cfg["provider"] = "openai-chat"
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	m.Width = 60
+	m.Height = 20
+	m.Doc.Reflow(m.Width)
+
+	m.Update(agentEventMsg{
+		Kind: "stream",
+		Data: map[string]any{
+			"event": "response.output_text.delta",
+			"data":  map[string]any{"delta": "Streamed reply paragraph 1.\n\nParagraph 2."},
+		},
+	})
+	liveView := m.View()
+	if !strings.Contains(xansi.Strip(liveView), "Streamed reply paragraph 1.") {
+		t.Fatalf("expected live streaming reply in View(), got:\n%s", xansi.Strip(liveView))
+	}
+	for _, ln := range strings.Split(liveView, "\n") {
+		if w := xansi.StringWidth(ln); w > m.Width {
+			t.Fatalf("expected every rendered line <= %d cols, got %d (%q)", m.Width, w, ln)
+		}
+	}
+
+	m.Update(turnDoneMsg{
+		Status:  "replied",
+		Summary: "Streamed reply paragraph 1.\n\nParagraph 2.",
+		Dur:     2 * time.Second,
+	})
+	if m.lastSnap != nil {
+		<-m.lastSnap
+	}
+	plain := m.Doc.PlainText()
+	if !strings.Contains(plain, "Streamed reply paragraph 1.") {
+		t.Fatalf("expected finalized reply block in Doc:\n%s", plain)
+	}
+	for _, ln := range strings.Split(plain, "\n") {
+		if strings.Contains(ln, "Worked for") && strings.Contains(ln, "Streamed reply") {
+			t.Fatalf("expected Worked for close line NOT to repeat reply text, got %q", ln)
+		}
+	}
+
+	wrapped := WrapText("hello wonderful world wrapping test", 16)
+	if len(wrapped) < 2 || wrapped[0] != "hello wonderful" {
+		t.Fatalf("expected word-boundary WrapText, got %#v", wrapped)
+	}
+	doc := NewLogDocument(DarkPalette, 40)
+	doc.AppendTurnClose(time.Second, false, "HTTP 400 error because something long failed mid-sentence here")
+	for _, ln := range doc.Lines() {
+		if w := xansi.StringWidth(ln); w > 40 {
+			t.Fatalf("expected wrapped TurnClose line <= 40 cols, got %d (%q)", w, xansi.Strip(ln))
+		}
+	}
+}
+
+func TestMouseDragSelectionHighlightAndRelease(t *testing.T) {
+	t.Setenv("FREEHAND_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["model"] = "deepseek-v4.1-flash"
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	m.Width = 80
+	m.Height = 20
+	m.Doc = NewLogDocument(DarkPalette, 80)
+	m.Doc.AppendNotice("Select this exact phrase for copying", true)
+
+	_, _, _, vpH := m.layoutChrome()
+	scroll := m.effectiveScroll(vpH, m.Doc.LineCount())
+	targetY := 0 - scroll
+
+	m.Update(tea.MouseMsg{X: 4, Y: targetY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	m.Update(tea.MouseMsg{X: 14, Y: targetY, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion})
+	if !m.HasSelection {
+		t.Fatalf("expected HasSelection true during drag")
+	}
+	hl := m.View()
+	if !strings.Contains(xansi.Strip(hl), "Select this") {
+		t.Fatalf("expected highlighted line visible in View")
+	}
+	// Simulate Windows Terminal / SGR mouse release sending MouseButtonNone
+	_, cmd := m.Update(tea.MouseMsg{X: 14, Y: targetY, Button: tea.MouseButtonNone, Action: tea.MouseActionRelease})
+	if m.DragActive {
+		t.Fatalf("expected DragActive false after release")
+	}
+	if cmd == nil {
+		t.Fatalf("expected async copy command on non-empty drag release")
+	}
+	sel := m.Doc.ExtractRange(m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX)
+	if sel != "Select this" {
+		t.Fatalf("expected ExtractRange == %q, got %q", "Select this", sel)
+	}
+}
+
+func TestParseExitFromOutputAndToolEnd(t *testing.T) {
+	if got := parseExitFromOutput("FAIL: boom\n[exit 1, 0.2s]"); got != 1 {
+		t.Fatalf("expected exit 1 from bracket footer, got %d", got)
+	}
+	if got := parseExitFromOutput("exit 2 · 0.1s"); got != 2 {
+		t.Fatalf("expected exit 2 from status string, got %d", got)
+	}
+
+	t.Setenv("FREEHAND_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["model"] = "deepseek-v4.1-flash"
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	m.Update(agentEventMsg{
+		Kind: "tool_end",
+		Data: map[string]any{
+			"name":   "shell",
+			"args":   map[string]any{"command": "false"},
+			"result": "boom\n[exit 1, 0.2s]",
+		},
+	})
+	if len(m.Doc.Blocks) == 0 || m.Doc.Blocks[len(m.Doc.Blocks)-1].Kind != BlockCommandGroup {
+		t.Fatalf("expected BlockCommandGroup after tool_end")
+	}
+	last := m.Doc.Blocks[len(m.Doc.Blocks)-1]
+	if len(last.Commands) != 1 || last.Commands[0].Exit != 1 {
+		t.Fatalf("expected command exit=1 recorded, got %+v", last.Commands)
 	}
 }

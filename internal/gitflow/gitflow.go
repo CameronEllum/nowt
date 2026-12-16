@@ -61,6 +61,54 @@ func runGit(cwd string, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
+// InRelatedWorktree checks whether path resides inside another registered live worktree of cwd's git repo.
+func InRelatedWorktree(cwd, path string) bool {
+	if cwd == "" || path == "" {
+		return false
+	}
+	cmd := exec.Command("git", "-c", "core.fsmonitor=false", "worktree", "list", "--porcelain", "-z")
+	cmd.Dir = cwd
+	var env []string
+	for _, e := range os.Environ() {
+		k, _, _ := strings.Cut(e, "=")
+		if !strings.HasPrefix(strings.ToUpper(k), "GIT_") {
+			env = append(env, e)
+		}
+	}
+	cmd.Env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_LITERAL_PATHSPECS=1")
+	out, err := cmd.Output()
+	if err != nil || !bytes.HasSuffix(out, []byte("\x00\x00")) {
+		return false
+	}
+	absPath, _ := filepath.EvalSymlinks(path)
+	if absPath == "" {
+		absPath = path
+	}
+	for _, blk := range strings.Split(string(out), "\x00\x00") {
+		var wt string
+		bare := false
+		for _, field := range strings.Split(blk, "\x00") {
+			if strings.HasPrefix(field, "worktree ") {
+				wt = strings.TrimPrefix(field, "worktree ")
+			} else if field == "bare" || field == "prunable" {
+				bare = true
+			}
+		}
+		if wt == "" || bare {
+			continue
+		}
+		wtRes, _ := filepath.EvalSymlinks(wt)
+		if wtRes == "" {
+			wtRes = wt
+		}
+		rel, rErr := filepath.Rel(wtRes, absPath)
+		if rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
 func Summary(cwd string, includePR bool) (map[string]any, error) {
 	rootOut, err := runGit(cwd, "rev-parse", "--show-toplevel")
 	if err != nil {

@@ -244,7 +244,7 @@ func cliConnectedProviders(cfg map[string]any, store *auth.Store) map[string]boo
 }
 
 func isProviderConnected(pc *models.ProviderCatalog, conn map[string]bool, store *auth.Store) bool {
-	if conn[pc.ID] || conn[pc.Protocol] {
+	if conn[pc.ID] {
 		return true
 	}
 	keys := store.APIKeys()
