@@ -1,0 +1,14 @@
+{
+  "name": "custom-oidc",
+  "label": "Custom OIDC Gateway (Device Flow)",
+  "description": "Example RFC 8628 Device Code OAuth2 plugin for a corporate LLM gateway",
+  "flow": "device_code",
+  "providers": ["openai-responses", "openai-chat", "anthropic"],
+  "device_authorization_url": "https://idp.example.com/oauth2/device/code",
+  "token_url": "https://idp.example.com/oauth2/token",
+  "revocation_url": "https://idp.example.com/oauth2/revoke",
+  "client_id": "freehand-cli",
+  "scopes": ["openid", "profile", "llm.invoke", "offline_access"],
+  "header_name": "Authorization",
+  "header_prefix": "Bearer "
+}

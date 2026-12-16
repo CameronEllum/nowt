@@ -1,0 +1,1407 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"freehand/internal/auth"
+	"freehand/internal/connections"
+	"freehand/internal/export"
+	"freehand/internal/limits"
+	"freehand/internal/mcp"
+	"freehand/internal/models"
+	"freehand/internal/platform"
+	fhruntime "freehand/internal/runtime"
+	"freehand/internal/session"
+	"freehand/internal/snapshots"
+	"freehand/internal/stats"
+	"freehand/internal/usercommands"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+type SlashCommandSpec struct {
+	Name        string
+	Description string
+	BusyOK      bool
+}
+
+var BuiltinSlashCommands = []SlashCommandSpec{
+	{Name: "diff", Description: "Show uncommitted git or session diff", BusyOK: true},
+	{Name: "undo", Description: "Restore files changed since last turn", BusyOK: false},
+	{Name: "copy", Description: "Copy the last assistant reply", BusyOK: true},
+	{Name: "fork", Description: "Fork current session into a new one", BusyOK: false},
+	{Name: "context", Description: "Open transcript / context.md in $EDITOR", BusyOK: false},
+	{Name: "thinking", Description: "Toggle reasoning visibility", BusyOK: true},
+	{Name: "export", Description: "Export session to Markdown or HTML", BusyOK: false},
+	{Name: "new", Description: "Start a fresh session in this folder", BusyOK: false},
+	{Name: "resume", Description: "Switch to another session (p pin, a archive, d delete)", BusyOK: false},
+	{Name: "rename", Description: "Set or clear session title", BusyOK: false},
+	{Name: "status", Description: "Show model, provider, auth, MCP, and context status", BusyOK: true},
+	{Name: "model", Description: "Switch model (or fetch live catalog)", BusyOK: false},
+	{Name: "effort", Description: "Set reasoning effort (low/medium/high/xhigh/max)", BusyOK: false},
+	{Name: "usage", Description: "Show session + 7-day token/cost usage & limits", BusyOK: true},
+	{Name: "login", Description: "Sign in via OAuth plugin or configure API key", BusyOK: false},
+	{Name: "logout", Description: "Clear saved OAuth tokens or API key", BusyOK: false},
+	{Name: "mcp", Description: "Inspect MCP server connection status & tools", BusyOK: false},
+	{Name: "skills", Description: "List discovered skills in home & workspace", BusyOK: true},
+	{Name: "theme", Description: "Switch theme: dark, light, or auto", BusyOK: true},
+	{Name: "vim", Description: "Toggle Vi composer keybindings", BusyOK: true},
+	{Name: "mouse", Description: "Toggle mouse wheel & drag selection capture", BusyOK: true},
+	{Name: "help", Description: "Show keyboard shortcuts & slash commands", BusyOK: true},
+	{Name: "quit", Description: "Exit Freehand", BusyOK: true},
+}
+
+var slashAliases = map[string]string{
+	"exit":   "quit",
+	"clear":  "new",
+	"branch": "fork",
+}
+
+var builtinTakenNames = func() []string {
+	var out []string
+	for _, c := range BuiltinSlashCommands {
+		out = append(out, c.Name)
+	}
+	for k := range slashAliases {
+		out = append(out, k)
+	}
+	return out
+}()
+
+func ResolveSlashCommand(raw string) (name, args string, isSlash bool) {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "/") {
+		return "", "", false
+	}
+	s = strings.TrimPrefix(s, "/")
+	idx := strings.IndexAny(s, " \t")
+	if idx < 0 {
+		name = strings.ToLower(s)
+	} else {
+		name = strings.ToLower(s[:idx])
+		args = strings.TrimSpace(s[idx+1:])
+	}
+	if canonical, ok := slashAliases[name]; ok {
+		name = canonical
+	}
+	return name, args, true
+}
+
+func IsSlashBusyOK(name string) bool {
+	for _, c := range BuiltinSlashCommands {
+		if c.Name == name {
+			return c.BusyOK
+		}
+	}
+	return false
+}
+
+func AllSlashCompletions(cwd string, project bool) []CompletionItem {
+	var out []CompletionItem
+	for _, c := range BuiltinSlashCommands {
+		out = append(out, CompletionItem{
+			Label:       "/" + c.Name,
+			Description: c.Description,
+			Insert:      "/" + c.Name + " ",
+		})
+	}
+	for _, uc := range usercommands.Available(cwd, project, builtinTakenNames) {
+		out = append(out, CompletionItem{
+			Label:       "/" + uc.Name,
+			Description: uc.Description,
+			Insert:      "/" + uc.Name + " ",
+		})
+	}
+	return out
+}
+
+func (m *Model) handleSlashCommand(raw string) tea.Cmd {
+	name, args, ok := ResolveSlashCommand(raw)
+	if !ok {
+		return nil
+	}
+	if m.Busy && !IsSlashBusyOK(name) {
+		m.Doc.AppendNotice(fmt.Sprintf("/%s cannot run while the model is working (Wait or Esc to stop).", name), false)
+		m.followBottom()
+		return nil
+	}
+
+	// Custom user commands & skills
+	trusted := m.Agent.Cfg["project_instructions"] != false
+	if expanded := usercommands.Expand(m.CWD, raw, trusted, builtinTakenNames); expanded != "" {
+		return m.submitMessage(expanded, nil)
+	}
+
+	switch name {
+	case "quit":
+		m.quitting = true
+		return tea.Quit
+
+	case "help":
+		m.Modal = NewHelpModal()
+		return nil
+
+	case "thinking":
+		m.ShowThinking = !m.ShowThinking
+		_ = session.SaveSetting("show_thinking", m.ShowThinking)
+		state := "hidden"
+		if m.ShowThinking {
+			state = "visible"
+		}
+		m.Doc.AppendNotice("Reasoning traces are now "+state+".", true)
+		m.followBottom()
+		return nil
+
+	case "vim":
+		m.Input.ViEnabled = !m.Input.ViEnabled
+		m.Input.ViMode = "insert"
+		_ = session.SaveSetting("vim_mode", m.Input.ViEnabled)
+		state := "disabled"
+		if m.Input.ViEnabled {
+			state = "enabled"
+		}
+		m.Doc.AppendNotice("Vi composer mode "+state+".", true)
+		m.followBottom()
+		return nil
+
+	case "mouse":
+		m.MouseEnabled = !m.MouseEnabled
+		_ = session.SaveSetting("mouse", m.MouseEnabled)
+		if m.MouseEnabled {
+			m.Doc.AppendNotice("Mouse capture enabled (drag to copy, wheel to scroll).", true)
+			return tea.EnableMouseCellMotion
+		}
+		m.Doc.AppendNotice("Mouse capture disabled (terminal native selection active).", true)
+		return tea.DisableMouse
+
+	case "theme":
+		choice := strings.ToLower(strings.TrimSpace(args))
+		if choice == "" {
+			if m.Palette.Dark {
+				choice = "light"
+			} else {
+				choice = "dark"
+			}
+		}
+		switch choice {
+		case "dark", "light", "auto":
+			_ = session.SaveSetting("theme", choice)
+			m.Palette = DetectTheme(choice)
+			m.Doc.SetPalette(m.Palette)
+			m.Doc.AppendNotice("Theme switched to "+choice+" ("+m.Palette.Name+").", true)
+			m.followBottom()
+		default:
+			m.Doc.AppendNotice("Usage: /theme [dark|light|auto]", false)
+			m.followBottom()
+		}
+		return nil
+
+	case "copy":
+		var lastReply string
+		for i := len(m.Doc.Blocks) - 1; i >= 0; i-- {
+			if m.Doc.Blocks[i].Kind == BlockReplyMarkdown && strings.TrimSpace(m.Doc.Blocks[i].Text) != "" {
+				lastReply = m.Doc.Blocks[i].Text
+				break
+			}
+		}
+		if lastReply == "" {
+			m.Doc.AppendNotice("No assistant reply in this session yet.", false)
+			m.followBottom()
+			return nil
+		}
+		if err := platform.CopyText(lastReply); err != nil {
+			m.Doc.AppendNotice("Could not copy to clipboard: "+err.Error(), false)
+		} else {
+			m.Doc.AppendNotice(fmt.Sprintf("Copied last reply (%d chars).", len(lastReply)), true)
+		}
+		m.followBottom()
+		return nil
+
+	case "diff":
+		cmd := exec.Command("git", "diff", "HEAD")
+		cmd.Dir = m.CWD
+		out, err := cmd.CombinedOutput()
+		text := strings.TrimSpace(string(out))
+		if err != nil || text == "" {
+			if m.Snaps != nil && m.Snaps.Disabled == "" {
+				if d, dErr := m.Snaps.Diff("", "", 120000, ""); dErr == nil && strings.TrimSpace(d.Patch) != "" {
+					m.Doc.AppendDiff("Session snapshot diff", d.Patch)
+					m.followBottom()
+					return nil
+				}
+			}
+			m.Doc.AppendNotice("Working tree is clean (no uncommitted diff).", true)
+		} else {
+			m.Doc.AppendDiff("Git diff HEAD", text)
+		}
+		m.followBottom()
+		return nil
+
+	case "undo":
+		if m.Snaps == nil || m.Snaps.Disabled != "" {
+			msg := "Snapshots are unavailable outside a git repository."
+			if m.Snaps != nil && m.Snaps.Disabled != "" {
+				msg = m.Snaps.Disabled
+			}
+			m.Doc.AppendNotice(msg, false)
+			m.followBottom()
+			return nil
+		}
+		if m.Snaps != nil && m.lastSnap != nil {
+			select {
+			case <-m.lastSnap:
+			case <-time.After(15 * time.Second):
+			}
+		}
+		last, done, err := m.Snaps.Undo(true)
+		if err != nil {
+			m.Doc.AppendNotice("Undo failed: "+err.Error(), false)
+		} else if last == nil {
+			m.Doc.AppendNotice("Nothing to undo in this session.", false)
+		} else {
+			var names []string
+			for _, fc := range done {
+				names = append(names, fc.Path)
+			}
+			if len(names) > 0 {
+				m.Agent.Notes = append(m.Agent.Notes, fmt.Sprintf("[harness] user undid changes since %q; restored: %s.", last.Label, strings.Join(names, ", ")))
+			}
+			m.Doc.AppendNotice(fmt.Sprintf("Undid changes since %q (%d files restored).", last.Label, len(done)), true)
+		}
+		m.followBottom()
+		return nil
+
+	case "rename":
+		if strings.TrimSpace(args) != "" {
+			return m.applyRename(strings.TrimSpace(args))
+		}
+		info := session.Info(m.SessDir)
+		curTitle, _ := info["title"].(string)
+		m.Modal = NewAskModal("rename", "Rename session", "Leave empty to clear custom title", curTitle, false, func(act ModalAction) {
+			if act.Confirmed {
+				m.applyRename(strings.TrimSpace(act.Text))
+			}
+		})
+		return nil
+
+	case "export":
+		format := strings.ToLower(strings.TrimSpace(args))
+		if format == "" {
+			format = "md"
+		}
+		var content, ext string
+		if format == "html" {
+			content = export.ExportHTML(m.SessDir)
+			ext = "html"
+		} else {
+			content = export.ExportMarkdown(m.SessDir)
+			ext = "md"
+		}
+		sid := filepath.Base(m.SessDir)
+		outPath := filepath.Join(m.CWD, fmt.Sprintf("freehand-%s.%s", sid, ext))
+		if err := os.WriteFile(outPath, []byte(content), 0o644); err != nil {
+			m.Doc.AppendNotice("Export failed: "+err.Error(), false)
+		} else {
+			m.Doc.AppendNotice("Exported transcript to "+outPath, true)
+		}
+		m.followBottom()
+		return nil
+
+	case "status":
+		m.showStatus()
+		return nil
+
+	case "skills":
+		sks := session.DiscoverSkills(m.CWD, trusted)
+		if len(sks) == 0 {
+			m.Doc.AppendNotice("No skills found in ~/.freehand/skills or workspace .agents/skills/.freehand/skills.", false)
+		} else {
+			var lines []string
+			for _, sk := range sks {
+				lines = append(lines, fmt.Sprintf("- `/%s`: %s (%s)", sk.Name, sk.Description, sk.Path))
+			}
+			m.Doc.AppendReply("### Discovered skills\n\n" + strings.Join(lines, "\n"))
+		}
+		m.followBottom()
+		return nil
+
+	case "mcp":
+		return m.showMCPModal()
+
+	case "usage":
+		m.showUsage()
+		return nil
+
+	case "context":
+		p := filepath.Join(m.SessDir, "context.md")
+		if _, err := os.Stat(p); os.IsNotExist(err) {
+			_ = os.WriteFile(p, []byte("# Context\n"), 0o644)
+		}
+		argv := platform.ResolveTerminalEditor(p, false)
+		if len(argv) == 0 {
+			return nil
+		}
+		cmd := exec.Command(argv[0], argv[1:]...)
+		return tea.ExecProcess(cmd, func(err error) tea.Msg {
+			return editorDoneMsg{Err: err, Label: "context.md"}
+		})
+
+	case "model":
+		if strings.TrimSpace(args) != "" {
+			return m.switchModel(strings.TrimSpace(args))
+		}
+		return m.openModelModal()
+
+	case "effort":
+		offered := session.ModelEfforts(m.Agent.Cfg)
+		if strings.TrimSpace(args) != "" {
+			val := strings.ToLower(strings.TrimSpace(args))
+			fit := session.FitEffort(val, offered)
+			m.Agent.Cfg["reasoning_effort"] = fit
+			session.SaveSessionSetting(m.Agent.Cfg, "reasoning_effort", fit)
+			m.Doc.AppendNotice("Reasoning effort set to "+fit+".", true)
+			m.followBottom()
+			return nil
+		}
+		var opts []SelectOption
+		cur := fhruntime.CfgString(m.Agent.Cfg, "reasoning_effort", "medium")
+		for _, e := range offered {
+			tag := ""
+			if e == cur {
+				tag = "active"
+			}
+			opts = append(opts, SelectOption{ID: e, Label: e, Tag: tag})
+		}
+		m.Modal = NewSelectModal("effort", "Reasoning effort", "Model: "+fhruntime.CfgString(m.Agent.Cfg, "model", ""), opts, false, func(act ModalAction) {
+			if act.Confirmed && act.Option != nil {
+				fit := session.FitEffort(act.Option.ID, offered)
+				m.Agent.Cfg["reasoning_effort"] = fit
+				session.SaveSessionSetting(m.Agent.Cfg, "reasoning_effort", fit)
+				m.Doc.AppendNotice("Reasoning effort set to "+fit+".", true)
+				m.followBottom()
+			}
+		})
+		return nil
+
+	case "login":
+		return m.openLoginModal()
+
+	case "logout":
+		return m.openLogoutModal()
+
+	case "new":
+		return m.startNewSession()
+
+	case "fork":
+		return m.forkCurrentSession()
+
+	case "resume":
+		return m.openResumeModal()
+	}
+	return nil
+}
+
+func (m *Model) applyRename(title string) tea.Cmd {
+	if err := session.SetTitle(m.SessDir, title); err != nil {
+		m.Doc.AppendNotice("Could not rename session: "+err.Error(), false)
+	} else if title == "" {
+		m.Doc.AppendNotice("Cleared session title.", true)
+	} else {
+		m.Doc.AppendNotice("Session renamed to "+title+".", true)
+	}
+	m.followBottom()
+	return nil
+}
+
+func (m *Model) showStatus() {
+	prov := fhruntime.CfgString(m.Agent.Cfg, "provider", "")
+	model := fhruntime.CfgString(m.Agent.Cfg, "model", "")
+	eff := fhruntime.CfgString(m.Agent.Cfg, "reasoning_effort", "")
+	authMode := fhruntime.CfgString(m.Agent.Cfg, "auth", "auto")
+	base := fhruntime.CfgString(m.Agent.Cfg, "api_base", fhruntime.DefaultAPIBases[prov])
+	used, win := int(jsonFloat(m.Agent.Meta["last_input_tokens"])), contextWindowFor(m.Agent.Cfg, model)
+	pct := 0.0
+	if win > 0 {
+		pct = float64(used) / float64(win) * 100
+	}
+	lines := []string{
+		fmt.Sprintf("- **Session**: `%s`", filepath.Base(m.SessDir)),
+		fmt.Sprintf("- **Workspace**: `%s`", m.CWD),
+		fmt.Sprintf("- **Provider / Model**: `%s` / `%s` (effort `%s`)", prov, model, eff),
+		fmt.Sprintf("- **API Base / Auth**: `%s` (`%s`)", base, authMode),
+		fmt.Sprintf("- **Shell**: `%s` (`%s`)", m.Agent.Shell.Kind, m.Agent.Shell.Executable),
+		fmt.Sprintf("- **Context**: %d / %d tokens (%.1f%%)", used, win, pct),
+	}
+	m.Doc.AppendReply("### Session status\n\n" + strings.Join(lines, "\n"))
+	m.followBottom()
+}
+
+func (m *Model) showUsage() {
+	meta := m.Agent.Meta
+	sessLine := fmt.Sprintf(
+		"Session: %v calls · %v in (%v cached) · %v out · $%.4f",
+		meta["model_calls"], meta["input_tokens"], meta["cached_tokens"], meta["output_tokens"], jsonFloat(meta["cost_usd"]),
+	)
+	sums := stats.Collect(7)
+	var lines []string
+	lines = append(lines, sessLine, "")
+	for _, s := range sums {
+		lines = append(lines, fmt.Sprintf("- **%s** (7d): %d sessions, %d calls, %d in, %d out ($%.4f)",
+			s.Harness, s.Sessions, s.Calls, s.InputTokens, s.OutputTokens, s.CostUSD))
+	}
+	if lim := limits.Read("chatgpt", false); lim != nil && lim.State == "ok" && len(lim.Windows) > 0 {
+		lines = append(lines, "", "**ChatGPT Plan Limits ("+lim.Plan+"):**")
+		for _, w := range lim.Windows {
+			lines = append(lines, fmt.Sprintf("- `%s`: %.0f%% used", w.ID, w.UsedPercent))
+		}
+	}
+	m.Doc.AppendReply("### Usage & limits\n\n" + strings.Join(lines, "\n"))
+	m.followBottom()
+}
+
+type modelChoice struct {
+	ProviderID   string
+	ProviderName string
+	API          string
+	Protocol     string
+	EnvVar       string
+	ModelID      string
+	ModelName    string
+	Efforts      []string
+}
+
+func ConnectedProviders(cfg map[string]any, store *auth.Store) map[string]bool {
+	out := map[string]bool{}
+	keys := store.APIKeys()
+	hasEnv := func(env string) bool {
+		if env == "" {
+			return false
+		}
+		return keys[env] != "" || os.Getenv(env) != ""
+	}
+	for id, spec := range session.Services {
+		if hasEnv(spec.APIKeyEnv) {
+			out[id] = true
+			if id == "openai" {
+				out["openai-responses"] = true
+				out["openai-chat"] = true
+			}
+		}
+	}
+	if store.HasChatGPTLogin() {
+		out["openai"] = true
+		out["chatgpt"] = true
+	}
+	for _, st := range auth.DefaultRegistry().Statuses(store) {
+		if st.SignedIn {
+			out[st.Info.Name] = true
+			for _, p := range st.Info.Providers {
+				out[p] = true
+			}
+		}
+	}
+	curEnv := fhruntime.CfgString(cfg, "api_key_env", "")
+	curBase := fhruntime.CfgString(cfg, "api_base", "")
+	if hasEnv(curEnv) {
+		if strings.Contains(curBase, "opencode.ai/zen/go") || curEnv == "OPENCODE_API_KEY" {
+			out["opencode-go"] = true
+		}
+		if curProv := fhruntime.CfgString(cfg, "provider", ""); curProv != "" {
+			out[curProv] = true
+		}
+	}
+	return out
+}
+
+func formatPriceVal(v float64) string {
+	if v == float64(int(v)) {
+		return fmt.Sprintf("$%.0f", v)
+	}
+	s := fmt.Sprintf("$%.2f", v)
+	s = strings.TrimRight(s, "0")
+	s = strings.TrimRight(s, ".")
+	return s
+}
+
+func formatModelPrice(e models.ModelEntry) string {
+	if e.CostInput > 0 || e.CostOutput > 0 {
+		return formatPriceVal(e.CostInput) + "/" + formatPriceVal(e.CostOutput)
+	}
+	return ""
+}
+
+func formatModelFooter(pc *models.ProviderCatalog, e models.ModelEntry) string {
+	var parts []string
+	parts = append(parts, e.ID)
+	if pc != nil && pc.Name != "" {
+		parts = append(parts, pc.Name)
+	}
+	if e.ContextWindow > 0 {
+		if e.ContextWindow >= 1_000_000 {
+			parts = append(parts, fmt.Sprintf("%.1fM ctx", float64(e.ContextWindow)/1_000_000))
+		} else {
+			parts = append(parts, fmt.Sprintf("%dK ctx", e.ContextWindow/1000))
+		}
+	}
+	if price := formatModelPrice(e); price != "" {
+		parts = append(parts, price+" /1M")
+	}
+	var caps []string
+	if e.Reasoning {
+		caps = append(caps, "reasoning")
+	}
+	if e.Vision {
+		caps = append(caps, "vision")
+	}
+	if len(caps) > 0 {
+		parts = append(parts, strings.Join(caps, ", "))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func stringSliceSetting(s map[string]any, key string) []string {
+	var out []string
+	if arr, ok := s[key].([]any); ok {
+		for _, item := range arr {
+			if str, ok := item.(string); ok && strings.TrimSpace(str) != "" {
+				out = append(out, str)
+			}
+		}
+	} else if arr, ok := s[key].([]string); ok {
+		out = append(out, arr...)
+	}
+	return out
+}
+
+func recordRecentModel(provID, modelID string) {
+	if modelID == "" {
+		return
+	}
+	entry := modelID
+	if provID != "" {
+		entry = provID + "/" + modelID
+	}
+	s := session.LoadSettings()
+	cur := stringSliceSetting(s, "recent_models")
+	next := []string{entry}
+	for _, x := range cur {
+		if x != entry && x != modelID {
+			next = append(next, x)
+		}
+		if len(next) >= 10 {
+			break
+		}
+	}
+	_ = session.SaveSetting("recent_models", next)
+}
+
+func toggleFavoriteModel(provID, modelID string) bool {
+	if modelID == "" {
+		return false
+	}
+	entry := modelID
+	if provID != "" {
+		entry = provID + "/" + modelID
+	}
+	s := session.LoadSettings()
+	cur := stringSliceSetting(s, "favorite_models")
+	var next []string
+	removed := false
+	for _, x := range cur {
+		if x == entry || (provID == "" && x == modelID) {
+			removed = true
+			continue
+		}
+		next = append(next, x)
+	}
+	if !removed {
+		next = append([]string{entry}, next...)
+	}
+	_ = session.SaveSetting("favorite_models", next)
+	return !removed
+}
+
+func (m *Model) switchModel(model string) tea.Cmd {
+	return m.switchProviderModel(modelChoice{ModelID: model})
+}
+
+func (m *Model) switchProviderModel(ch modelChoice) tea.Cmd {
+	model := strings.TrimSpace(ch.ModelID)
+	if model == "" {
+		return nil
+	}
+	changes := session.ModelChanges(m.Agent.Cfg, model)
+	m.Agent.Cfg["model"] = model
+	session.SaveSessionSetting(m.Agent.Cfg, "model", model)
+	for k, v := range changes {
+		m.Agent.Cfg[k] = v
+		session.SaveSessionSetting(m.Agent.Cfg, k, v)
+	}
+
+	targetProto := ch.Protocol
+	if ch.ProviderID != "" {
+		if spec, ok := session.Services[ch.ProviderID]; ok {
+			if targetProto == "" {
+				targetProto = spec.Provider
+			}
+			if ch.API == "" {
+				ch.API = spec.APIBase
+			}
+			if ch.EnvVar == "" {
+				ch.EnvVar = spec.APIKeyEnv
+			}
+		}
+	}
+	if ch.API != "" {
+		m.Agent.Cfg["api_base"] = ch.API
+		session.SaveSessionSetting(m.Agent.Cfg, "api_base", ch.API)
+	}
+	if ch.EnvVar != "" {
+		m.Agent.Cfg["api_key_env"] = ch.EnvVar
+		session.SaveSessionSetting(m.Agent.Cfg, "api_key_env", ch.EnvVar)
+	}
+	if targetProto != "" && targetProto != fhruntime.CfgString(m.Agent.Cfg, "provider", "") {
+		m.Agent.Cfg["provider"] = targetProto
+		session.SaveSessionSetting(m.Agent.Cfg, "provider", targetProto)
+		_ = m.Agent.SwitchAPI(model, targetProto, m.Agent.Cfg)
+	} else if gw, ok := m.Agent.Cfg["gateway"].(map[string]any); ok {
+		if route := session.GatewayRoute(model, gw); route != nil {
+			rp, _ := route["provider"].(string)
+			if rp != "" {
+				_ = m.Agent.SwitchAPI(model, rp, route)
+			}
+		}
+	}
+	if len(ch.Efforts) > 0 {
+		curEff := fhruntime.CfgString(m.Agent.Cfg, "reasoning_effort", "medium")
+		fit := session.FitEffort(curEff, ch.Efforts)
+		m.Agent.Cfg["reasoning_effort"] = fit
+		session.SaveSessionSetting(m.Agent.Cfg, "reasoning_effort", fit)
+	}
+	recordRecentModel(ch.ProviderID, model)
+
+	label := model
+	if ch.ModelName != "" && ch.ModelName != model {
+		label = ch.ModelName + " (" + model + ")"
+	}
+	if ch.ProviderName != "" {
+		label += " via " + ch.ProviderName
+	}
+	m.Doc.AppendNotice("Switched model to "+label+".", true)
+	m.followBottom()
+	return nil
+}
+
+func (m *Model) refreshCatalogAsync(reopen bool) tea.Cmd {
+	m.Modal = NewWaitModal("catalog_refresh", "Refreshing model catalog", "Fetching models.dev & connected endpoints into models.yaml…")
+	cfgCopy := fhruntime.CloneMap(m.Agent.Cfg)
+	return func() tea.Msg {
+		settings := session.LoadSettings()
+		catalogURL, _ := settings["model_catalog_url"].(string)
+		cat, err := models.FetchModelsDev(context.Background(), catalogURL)
+		if err != nil {
+			// Fallback to existing catalog if offline so live endpoints still merge.
+			existing, lErr := models.LoadCatalog(models.CatalogPath())
+			if lErr != nil || existing == nil {
+				return catalogRefreshDoneMsg{Err: err, Reopen: reopen}
+			}
+			cat = existing
+		}
+		if live, dErr := connections.DiscoverModels(context.Background(), cfgCopy); dErr == nil && len(live) > 0 {
+			var ids []string
+			for _, item := range live {
+				if slug := item["slug"]; slug != "" {
+					ids = append(ids, slug)
+				}
+			}
+			prov := fhruntime.CfgString(cfgCopy, "provider", fhruntime.ProviderChat)
+			base := fhruntime.CfgString(cfgCopy, "api_base", "")
+			envVar := fhruntime.CfgString(cfgCopy, "api_key_env", "")
+			pid, pname := inferProviderMeta(prov, base, envVar)
+			var envs []string
+			if envVar != "" {
+				envs = []string{envVar}
+			}
+			models.MergeLiveModels(cat, pid, pname, base, prov, envs, ids)
+			cat.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		}
+		if sErr := models.SaveCatalog(models.CatalogPath(), cat); sErr != nil {
+			return catalogRefreshDoneMsg{Err: sErr, Reopen: reopen}
+		}
+		total := 0
+		for _, p := range cat.Providers {
+			if p != nil {
+				total += len(p.Models)
+			}
+		}
+		return catalogRefreshDoneMsg{Count: total, Reopen: reopen}
+	}
+}
+
+func inferProviderMeta(proto, apiBase, envVar string) (string, string) {
+	lowBase := strings.ToLower(apiBase)
+	switch {
+	case strings.Contains(lowBase, "opencode.ai/zen/go") || envVar == "OPENCODE_API_KEY":
+		return "opencode-go", "OpenCode Go"
+	case strings.Contains(lowBase, "openrouter.ai"):
+		return "openrouter", "OpenRouter"
+	case strings.Contains(lowBase, "api.deepseek.com"):
+		return "deepseek", "DeepSeek"
+	case strings.Contains(lowBase, "api.anthropic.com"):
+		return "anthropic", "Anthropic"
+	case strings.Contains(lowBase, "githubcopilot.com"):
+		return "github-copilot", "GitHub Copilot"
+	case strings.Contains(lowBase, "generativelanguage.googleapis.com"):
+		return "google", "Google Gemini"
+	case proto == fhruntime.ProviderResponses:
+		return "openai", "OpenAI"
+	case proto == fhruntime.ProviderAnthropic:
+		return "anthropic", "Anthropic"
+	case proto == fhruntime.ProviderCopilot:
+		return "github-copilot", "GitHub Copilot"
+	default:
+		if envVar != "" {
+			return strings.ToLower(strings.TrimSuffix(envVar, "_API_KEY")), envVar
+		}
+		return proto, proto
+	}
+}
+
+func (m *Model) openModelModal() tea.Cmd {
+	cur := fhruntime.CfgString(m.Agent.Cfg, "model", "")
+	settings := session.LoadSettings()
+	store := auth.NewStore("")
+	connected := ConnectedProviders(m.Agent.Cfg, store)
+
+	cat, _ := models.LoadCatalog(models.CatalogPath())
+	if cat == nil {
+		cat = models.NewCatalog()
+	}
+
+	// Ensure active config & connection profiles also appear even before a live refresh.
+	curProto := fhruntime.CfgString(m.Agent.Cfg, "provider", fhruntime.ProviderChat)
+	curBase := fhruntime.CfgString(m.Agent.Cfg, "api_base", "")
+	curEnv := fhruntime.CfgString(m.Agent.Cfg, "api_key_env", "")
+	curPID, curPName := inferProviderMeta(curProto, curBase, curEnv)
+	if cur != "" {
+		var envs []string
+		if curEnv != "" {
+			envs = []string{curEnv}
+		}
+		models.MergeLiveModels(cat, curPID, curPName, curBase, curProto, envs, []string{cur})
+	}
+	_, profs := connections.Materialize(settings)
+	for _, prof := range profs {
+		if len(prof.Models) == 0 {
+			continue
+		}
+		pProto, _ := prof.Config["provider"].(string)
+		pBase, _ := prof.Config["api_base"].(string)
+		pEnv, _ := prof.Config["api_key_env"].(string)
+		pid, pname := inferProviderMeta(pProto, pBase, pEnv)
+		if prof.Name != "" {
+			pname = prof.Name
+		}
+		var envs []string
+		if pEnv != "" {
+			envs = []string{pEnv}
+		}
+		models.MergeLiveModels(cat, pid, pname, pBase, pProto, envs, prof.Models)
+	}
+
+	favSet := map[string]bool{}
+	for _, ref := range stringSliceSetting(settings, "favorite_models") {
+		favSet[ref] = true
+	}
+
+	makeOpt := func(pc *models.ProviderCatalog, e models.ModelEntry, showProviderRight bool) SelectOption {
+		displayName := e.Name
+		if displayName == "" {
+			displayName = models.FriendlyModelName(e.ID)
+		}
+		var pid, pname, api, proto, envVar string
+		if pc != nil {
+			pid, pname, api, proto = pc.ID, pc.Name, pc.API, pc.Protocol
+			if len(pc.Env) > 0 {
+				envVar = pc.Env[0]
+			}
+		}
+		ref := pid + "/" + e.ID
+		label := displayName
+		if favSet[ref] || favSet[e.ID] {
+			label = "★ " + label
+		}
+		tag := ""
+		if e.ID == cur && (pc == nil || pc.ID == curPID || curPID == "") {
+			tag = "active"
+		}
+		rightCol := formatModelPrice(e)
+		if rightCol == "" && showProviderRight && pname != "" {
+			rightCol = pname
+		}
+		return SelectOption{
+			ID:           ref,
+			Label:        label,
+			Right:        rightCol,
+			FooterDetail: formatModelFooter(pc, e),
+			Tag:          tag,
+			Searchable:   pid + " " + pname + " " + displayName + " " + e.ID,
+			Value: modelChoice{
+				ProviderID:   pid,
+				ProviderName: pname,
+				API:          api,
+				Protocol:     proto,
+				EnvVar:       envVar,
+				ModelID:      e.ID,
+				ModelName:    displayName,
+				Efforts:      e.Efforts,
+			},
+		}
+	}
+
+	var opts []SelectOption
+
+	// 1. Recent & Favorite sections
+	addRefSection := func(title string, refs []string) {
+		var items []SelectOption
+		for _, ref := range refs {
+			pid, mid := "", ref
+			if a, b, ok := strings.Cut(ref, "/"); ok {
+				pid, mid = a, b
+			}
+			pc, ent := models.FindModel(cat, pid, mid)
+			if ent != nil {
+				items = append(items, makeOpt(pc, *ent, true))
+			} else if mid != "" {
+				disp := models.FriendlyModelName(mid)
+				items = append(items, SelectOption{
+					ID:           ref,
+					Label:        disp,
+					Right:        pid,
+					FooterDetail: mid,
+					Value:        modelChoice{ProviderID: pid, ModelID: mid, ModelName: disp},
+				})
+			}
+		}
+		if len(items) > 0 {
+			opts = append(opts, SelectOption{Header: true, Label: title})
+			opts = append(opts, items...)
+		}
+	}
+	addRefSection("Recent", stringSliceSetting(settings, "recent_models"))
+	addRefSection("Favorites", stringSliceSetting(settings, "favorite_models"))
+
+	// 2. Partition providers into connected vs other, sorted alphabetically by display Name.
+	var connList, otherList []*models.ProviderCatalog
+	for _, pc := range cat.Providers {
+		if pc == nil || len(pc.Models) == 0 {
+			continue
+		}
+		isConn := connected[pc.ID] || connected[pc.Protocol]
+		for _, env := range pc.Env {
+			if os.Getenv(env) != "" || store.APIKeys()[env] != "" {
+				isConn = true
+				break
+			}
+		}
+		if isConn {
+			connList = append(connList, pc)
+		} else {
+			otherList = append(otherList, pc)
+		}
+	}
+	sortProviders := func(list []*models.ProviderCatalog) {
+		sort.Slice(list, func(i, j int) bool {
+			return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name)
+		})
+	}
+	sortProviders(connList)
+	sortProviders(otherList)
+
+	appendProviderGroup := func(pc *models.ProviderCatalog, connTag string) {
+		opts = append(opts, SelectOption{Header: true, Label: pc.Name, Tag: connTag})
+		for _, e := range pc.Models {
+			opts = append(opts, makeOpt(pc, e, false))
+		}
+	}
+	for _, pc := range connList {
+		appendProviderGroup(pc, "● connected")
+	}
+	showOther := m.ShowAllModels || len(connList) == 0
+	if showOther {
+		for _, pc := range otherList {
+			appendProviderGroup(pc, "not configured")
+		}
+	}
+
+	scopeText := "Connected providers"
+	if showOther && len(otherList) > 0 {
+		scopeText = "All providers"
+	}
+	sub := scopeText + " · Type to filter · Tab custom"
+	if cat.UpdatedAt == "" {
+		sub += " · Ctrl-R fetch catalog"
+	}
+	modal := NewSelectModal("model", "Select model", sub, opts, true, func(act ModalAction) {
+		if !act.Confirmed {
+			return
+		}
+		switch act.Extra {
+		case "ctrl+r":
+			return
+		case "ctrl+a":
+			m.ShowAllModels = !m.ShowAllModels
+			m.openModelModal()
+			return
+		case "ctrl+s":
+			if act.Option != nil {
+				if ch, ok := act.Option.Value.(modelChoice); ok {
+					added := toggleFavoriteModel(ch.ProviderID, ch.ModelID)
+					if added {
+						m.Doc.AppendNotice("Starred "+ch.ModelID+".", true)
+					} else {
+						m.Doc.AppendNotice("Unstarred "+ch.ModelID+".", true)
+					}
+					m.openModelModal()
+				}
+			}
+			return
+		}
+		if act.Text != "" {
+			m.switchProviderModel(modelChoice{ModelID: act.Text})
+		} else if act.Option != nil {
+			if ch, ok := act.Option.Value.(modelChoice); ok {
+				m.switchProviderModel(ch)
+			} else {
+				m.switchProviderModel(modelChoice{ModelID: act.Option.ID})
+			}
+		}
+	})
+	modal.Compact = false
+	modal.ShowDetailStrip = true
+	modal.AllowCustom = true
+	allLabel := "all"
+	if showOther {
+		allLabel = "connected"
+	}
+	modal.ExtraKeys = map[string]string{
+		"ctrl+a": allLabel,
+		"ctrl+s": "star",
+		"ctrl+r": "refresh",
+	}
+	modal.ExtraOrder = []string{"ctrl+a", "ctrl+s", "ctrl+r"}
+	// Wrap OnDone so ctrl+r returns the async refresh cmd cleanly via m.program
+	origDone := modal.OnDone
+	modal.OnDone = func(act ModalAction) {
+		if act.Confirmed && act.Extra == "ctrl+r" {
+			cmd := m.refreshCatalogAsync(true)
+			if m.program != nil && cmd != nil {
+				go func() {
+					m.program.Send(cmd())
+				}()
+			}
+			return
+		}
+		origDone(act)
+	}
+	m.Modal = modal
+	return nil
+}
+
+func (m *Model) showMCPModal() tea.Cmd {
+	srvs := mcp.Servers(session.LoadSettings())
+	if len(srvs) == 0 {
+		m.Doc.AppendNotice("No MCP servers configured in ~/.freehand/config.yaml.", false)
+		m.followBottom()
+		return nil
+	}
+	var names []string
+	for k := range srvs {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	var lines []string
+	for _, name := range names {
+		desc := mcp.Describe(srvs[name])
+		lines = append(lines, fmt.Sprintf("- **%s**: `%s`", name, desc))
+	}
+	m.Doc.AppendReply("### Configured MCP servers\n\n" + strings.Join(lines, "\n"))
+	m.followBottom()
+	return nil
+}
+
+func (m *Model) openLoginModal() tea.Cmd {
+	store := auth.NewStore("")
+	reg := auth.DefaultRegistry()
+	statuses := reg.Statuses(store)
+
+	var opts []SelectOption
+	for _, st := range statuses {
+		tag := "signed out"
+		if st.SignedIn {
+			tag = "signed in"
+			if st.Account != "" {
+				tag = st.Account
+			}
+		}
+		opts = append(opts, SelectOption{
+			ID:     "oauth:" + st.Info.Name,
+			Label:  st.Info.Label + " (" + st.Info.Flow + ")",
+			Tag:    tag,
+			Detail: st.Info.Description,
+			Value:  st.Info.Name,
+		})
+	}
+	apiKeys := store.APIKeys()
+	// Built-in API key services
+	for _, id := range []string{"openai", "anthropic", "openrouter", "gemini", "deepseek", "xai", "groq"} {
+		spec := session.Services[id]
+		tag := "unset"
+		if apiKeys[spec.APIKeyEnv] != "" || os.Getenv(spec.APIKeyEnv) != "" {
+			tag = "configured"
+		}
+		opts = append(opts, SelectOption{
+			ID:     "key:" + id,
+			Label:  spec.Label + " (API key)",
+			Tag:    tag,
+			Detail: spec.APIKeyEnv,
+			Value:  id,
+		})
+	}
+
+	m.Modal = NewSelectModal("login", "Sign in or configure provider", "Built-in + pluggable OAuth plugins & API key presets", opts, true, func(act ModalAction) {
+		if !act.Confirmed || act.Option == nil {
+			return
+		}
+		id := act.Option.ID
+		if strings.HasPrefix(id, "oauth:") {
+			plugName := strings.TrimPrefix(id, "oauth:")
+			m.Modal = NewWaitModal("oauth_login", "Signing in with "+plugName, "Complete authorization in your browser (Esc to cancel)")
+			plug, ok := reg.Get(plugName)
+			if !ok {
+				m.Modal = nil
+				m.Doc.AppendNotice("Unknown auth plugin: "+plugName, false)
+				return
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+				defer cancel()
+				_, _, err := plug.Login(ctx, store, auth.LoginOptions{
+					AllowPlaintext: true,
+					OpenBrowser:    platform.OpenBrowser,
+					Notify: func(msg string) {
+						if m.program != nil {
+							m.program.Send(waitOutputMsg{Text: msg})
+						}
+					},
+					OnDeviceCode: func(uri, code string) {
+						if m.program != nil {
+							m.program.Send(waitOutputMsg{Text: fmt.Sprintf("Open %s and enter code: %s", uri, code)})
+						}
+					},
+				})
+				if m.program != nil {
+					m.program.Send(loginDoneMsg{Plugin: plugName, Err: err, Providers: plug.Info().Providers})
+				}
+			}()
+		} else if strings.HasPrefix(id, "key:") {
+			svcID := strings.TrimPrefix(id, "key:")
+			spec := session.Services[svcID]
+			m.Modal = NewAskModal("apikey", spec.Label+" API key", "Stored privately in ~/.freehand/auth.json ("+spec.APIKeyEnv+")", "", true, func(kAct ModalAction) {
+				if kAct.Confirmed && strings.TrimSpace(kAct.Text) != "" {
+					_, err := store.SetAPIKey(spec.APIKeyEnv, strings.TrimSpace(kAct.Text))
+					if err != nil {
+						m.Doc.AppendNotice("Failed saving API key: "+err.Error(), false)
+						return
+					}
+					if preset, err := session.ServiceSettings(svcID, "", "", "", ""); err == nil {
+						_ = session.SetDefaultProvider(spec.Provider, preset)
+						for k, v := range preset {
+							m.Agent.Cfg[k] = v
+						}
+					}
+					m.Doc.AppendNotice("Saved "+spec.Label+" API key and selected provider.", true)
+					m.followBottom()
+				}
+			})
+		}
+	})
+	return nil
+}
+
+func (m *Model) openLogoutModal() tea.Cmd {
+	store := auth.NewStore("")
+	reg := auth.DefaultRegistry()
+	statuses := reg.Statuses(store)
+	var opts []SelectOption
+	for _, st := range statuses {
+		if !st.SignedIn {
+			continue
+		}
+		opts = append(opts, SelectOption{
+			ID:     "oauth:" + st.Info.Name,
+			Label:  st.Info.Label,
+			Tag:    st.Account,
+			Detail: "OAuth plugin",
+		})
+	}
+	apiKeys := store.APIKeys()
+	for id, spec := range session.Services {
+		if spec.APIKeyEnv != "" && apiKeys[spec.APIKeyEnv] != "" {
+			opts = append(opts, SelectOption{
+				ID:     "key:" + id,
+				Label:  spec.Label,
+				Tag:    spec.APIKeyEnv,
+				Detail: "API key",
+			})
+		}
+	}
+	if len(opts) == 0 {
+		m.Doc.AppendNotice("No stored credentials to sign out from.", false)
+		m.followBottom()
+		return nil
+	}
+	m.Modal = NewSelectModal("logout", "Sign out", "Select credentials to remove", opts, true, func(act ModalAction) {
+		if !act.Confirmed || act.Option == nil {
+			return
+		}
+		if strings.HasPrefix(act.Option.ID, "oauth:") {
+			name := strings.TrimPrefix(act.Option.ID, "oauth:")
+			if plug, ok := reg.Get(name); ok {
+				_, _ = plug.Logout(context.Background(), store)
+				m.Doc.AppendNotice("Signed out from "+name+".", true)
+			}
+		} else if strings.HasPrefix(act.Option.ID, "key:") {
+			svcID := strings.TrimPrefix(act.Option.ID, "key:")
+			spec := session.Services[svcID]
+			_, _ = store.SetAPIKey(spec.APIKeyEnv, "")
+			m.Doc.AppendNotice("Cleared API key for "+spec.Label+".", true)
+		}
+		m.followBottom()
+	})
+	return nil
+}
+
+func (m *Model) startNewSession() tea.Cmd {
+	trusted := session.Trust(m.CWD)
+	proj := trusted != nil && *trusted
+	sidDir, err := session.Create(session.CreateOptions{
+		CWD:         m.CWD,
+		Interactive: true,
+		Project:     proj,
+	})
+	if err != nil {
+		m.Doc.AppendNotice("Could not create new session: "+err.Error(), false)
+		return nil
+	}
+	return m.switchSession(sidDir)
+}
+
+func (m *Model) forkCurrentSession() tea.Cmd {
+	trusted := session.Trust(m.CWD)
+	proj := trusted != nil && *trusted
+	newDir, err := session.Create(session.CreateOptions{
+		CWD:         m.CWD,
+		Interactive: true,
+		Project:     proj,
+	})
+	if err != nil {
+		m.Doc.AppendNotice("Fork failed: "+err.Error(), false)
+		return nil
+	}
+	for _, rel := range []string{"transcript.json", "context.md", "messages.json", filepath.Join("log", "journal.jsonl"), filepath.Join(".state", "meta.json")} {
+		if data, err := os.ReadFile(filepath.Join(m.SessDir, rel)); err == nil {
+			_ = os.MkdirAll(filepath.Dir(filepath.Join(newDir, rel)), 0o700)
+			_ = platform.AtomicWriteFile(filepath.Join(newDir, rel), data, 0o600)
+		}
+	}
+	m.Doc.AppendNotice("Forked into session "+filepath.Base(newDir)+".", true)
+	return m.switchSession(newDir)
+}
+
+func (m *Model) switchSession(sessDir string) tea.Cmd {
+	m.Agent.Cancel()
+	m.SessDir = sessDir
+	ag := fhruntime.NewAgent(sessDir)
+	ag.LogToStderr = false
+	ag.Steerable = true
+	_, _ = ag.Start()
+	m.Agent = ag
+	m.Agent.Observer = m.agentObserver()
+	m.Snaps = snapshots.NewSnapshots(sessDir, fhruntime.CfgString(ag.Cfg, "workdir", m.CWD))
+	m.Doc = NewLogDocument(m.Palette, m.Width)
+	m.appendWelcomeBanner()
+	m.replaySessionHistory()
+	m.followBottom()
+	return nil
+}
+
+func (m *Model) openResumeModal() tea.Cmd {
+	all := session.AllSessions()
+	var opts []SelectOption
+	curID := filepath.Base(m.SessDir)
+	for _, s := range all {
+		id, _ := s["id"].(string)
+		if s["archived"] == true {
+			continue
+		}
+		title, _ := s["title"].(string)
+		lbl := id
+		if title != "" {
+			lbl = title + " (" + id + ")"
+		}
+		tag := ""
+		if id == curID {
+			tag = "current"
+		} else if s["pinned"] == true {
+			tag = "pinned"
+		}
+		cwdStr, _ := s["cwd"].(string)
+		turns, _ := s["turns"].(int)
+		opts = append(opts, SelectOption{
+			ID:     id,
+			Label:  lbl,
+			Tag:    tag,
+			Detail: fmt.Sprintf("%d turns · %s", turns, cwdStr),
+			Value:  s,
+		})
+	}
+	if len(opts) == 0 {
+		m.Doc.AppendNotice("No sessions available to resume.", false)
+		return nil
+	}
+	modal := NewSelectModal("resume", "Resume session", "Select a session in your history", opts, true, func(act ModalAction) {
+		if !act.Confirmed || act.Option == nil {
+			return
+		}
+		id := act.Option.ID
+		d := filepath.Join(session.SessionsDir(), id)
+		switch act.Extra {
+		case "d":
+			if d != m.SessDir {
+				_ = session.Trash(d)
+				m.Doc.AppendNotice("Moved session "+id+" to trash.", true)
+			}
+		case "a":
+			toggleSessionFlag(d, "archived")
+			m.Doc.AppendNotice("Toggled archive for "+id+".", true)
+		case "p":
+			toggleSessionFlag(d, "pinned")
+			m.Doc.AppendNotice("Toggled pin for "+id+".", true)
+		default:
+			if d != m.SessDir {
+				m.switchSession(d)
+			}
+		}
+	})
+	modal.ExtraKeys = map[string]string{"p": "pin", "a": "archive", "d": "delete"}
+	modal.ExtraOrder = []string{"p", "a", "d"}
+	m.Modal = modal
+	return nil
+}
+
+func toggleSessionFlag(sessDir, key string) {
+	p := filepath.Join(sessDir, "session.json")
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return
+	}
+	cur, _ := m[key].(bool)
+	m[key] = !cur
+	_ = session.AtomicWriteJSON(p, m)
+}
+
+func (m *Model) openRewindModal() tea.Cmd {
+	if m.Busy {
+		m.Doc.AppendNotice("Stop the current turn before rewinding.", false)
+		return nil
+	}
+	rawMsgs, err := os.ReadFile(filepath.Join(m.SessDir, "messages.json"))
+	if err != nil {
+		m.Doc.AppendNotice("No message checkpoints in this session.", false)
+		return nil
+	}
+	var records []map[string]any
+	if json.Unmarshal(rawMsgs, &records) != nil || len(records) == 0 {
+		m.Doc.AppendNotice("No message checkpoints in this session.", false)
+		return nil
+	}
+	var opts []SelectOption
+	for i := len(records) - 1; i >= 0; i-- {
+		rec := records[i]
+		txt, _ := rec["text"].(string)
+		commit, _ := rec["commit"].(string)
+		tag := "chat"
+		if commit != "" {
+			tag = "code+chat"
+		}
+		opts = append(opts, SelectOption{
+			ID:     fmt.Sprintf("%d", i),
+			Label:  truncateLabel(txt, 54),
+			Tag:    tag,
+			Detail: fmt.Sprintf("Turn #%d", i+1),
+			Value:  rec,
+		})
+	}
+	m.Modal = NewSelectModal("rewind_pick", "Rewind to checkpoint", "Choose a turn to restore", opts, true, func(act ModalAction) {
+		if !act.Confirmed || act.Option == nil {
+			return
+		}
+		rec, _ := act.Option.Value.(map[string]any)
+		commit, _ := rec["commit"].(string)
+		var scopeOpts []SelectOption
+		if commit != "" && m.Snaps != nil && m.Snaps.Disabled == "" {
+			files, _ := m.Snaps.PreviewRestoreTo(commit)
+			scopeOpts = append(scopeOpts,
+				SelectOption{ID: "both", Label: "Conversation & code", Detail: fmt.Sprintf("%d files would change", len(files))},
+				SelectOption{ID: "code", Label: "Code only", Detail: "Keep conversation, restore files"},
+			)
+		}
+		scopeOpts = append(scopeOpts, SelectOption{ID: "conversation", Label: "Conversation only", Detail: "Leave working files untouched"})
+		m.Modal = NewSelectModal("rewind_scope", "What should be restored?", act.Option.Label, scopeOpts, false, func(sAct ModalAction) {
+			if !sAct.Confirmed || sAct.Option == nil {
+				return
+			}
+			m.applyRewind(rec, sAct.Option.ID)
+		})
+	})
+	return nil
+}
+
+func (m *Model) applyRewind(rec map[string]any, what string) {
+	if what == "code" || what == "both" {
+		commit, _ := rec["commit"].(string)
+		if commit != "" && m.Snaps != nil && m.Snaps.Disabled == "" {
+			if _, err := m.Snaps.RestoreTo(commit, true, false); err != nil {
+				m.Doc.AppendNotice("Code restore failed: "+err.Error(), false)
+			} else {
+				m.Doc.AppendNotice("Restored workspace files to checkpoint.", true)
+			}
+		}
+	}
+	if what == "conversation" || what == "both" {
+		if countF, ok := rec["transcript"].(float64); ok {
+			n := int(countF)
+			if n >= 0 && n <= len(m.Agent.Items) {
+				m.Agent.Items = m.Agent.Items[:n]
+				m.Agent.SaveTranscript(true)
+			}
+		}
+		m.Doc = NewLogDocument(m.Palette, m.Width)
+		m.appendWelcomeBanner()
+		m.Doc.AppendNotice("Rewound conversation to selected turn.", true)
+	}
+	m.followBottom()
+}

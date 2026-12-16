@@ -1,0 +1,383 @@
+package runtime
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+func TestShellEnvFilter(t *testing.T) {
+	base := map[string]string{
+		"PATH":          "/usr/bin",
+		"OPENAI_API_KEY": "sk-secret",
+		"MY_TOKEN":      "tok-1",
+		"CUSTOM":        "yes",
+	}
+	res := FilterEnv(base, map[string]any{
+		"inherit":                 "all",
+		"ignore_default_excludes": false,
+		"set":                     map[string]any{"ADDED": "1"},
+	})
+	m := map[string]string{}
+	for _, entry := range res {
+		k, v, _ := strings.Cut(entry, "=")
+		m[k] = v
+	}
+	if _, ok := m["OPENAI_API_KEY"]; ok {
+		t.Fatal("expected OPENAI_API_KEY to be scrubbed")
+	}
+	if _, ok := m["MY_TOKEN"]; ok {
+		t.Fatal("expected MY_TOKEN to be scrubbed")
+	}
+	if m["PATH"] != "/usr/bin" || m["CUSTOM"] != "yes" || m["ADDED"] != "1" {
+		t.Fatalf("unexpected env map: %+v", m)
+	}
+}
+
+func TestAgentHeadlessLoopAndTraceVerification(t *testing.T) {
+	var callNum atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := callNum.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		if n == 1 {
+			item := map[string]any{
+				"type":      "function_call",
+				"call_id":   "call_1",
+				"name":      "bash",
+				"arguments": `{"command":"echo hello-freehand","description":"Print greeting"}`,
+			}
+			// Also support Windows PowerShell tool name "shell"
+			var reqBody map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			if tools, ok := reqBody["tools"].([]any); ok && len(tools) > 0 {
+				if t0, ok := tools[0].(map[string]any); ok {
+					if tName, _ := t0["name"].(string); tName != "" {
+						item["name"] = tName
+					}
+				}
+			}
+			b1, _ := json.Marshal(map[string]any{"type": "response.output_item.done", "output_index": 0, "item": item})
+			b2, _ := json.Marshal(map[string]any{
+				"type": "response.completed",
+				"response": map[string]any{
+					"status": "completed",
+					"model":  "gpt-6.1-sol",
+					"usage":  map[string]any{"input_tokens": 100, "output_tokens": 20},
+				},
+			})
+			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\n", b1, b2)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return
+		}
+		bDelta, _ := json.Marshal(map[string]any{"type": "response.output_text.delta", "delta": "Done!"})
+		bItem, _ := json.Marshal(map[string]any{
+			"type":         "response.output_item.done",
+			"output_index": 0,
+			"item": map[string]any{
+				"type":    "message",
+				"role":    "assistant",
+				"content": []any{map[string]any{"type": "output_text", "text": "Done!"}},
+			},
+		})
+		bDone, _ := json.Marshal(map[string]any{
+			"type": "response.completed",
+			"response": map[string]any{
+				"status": "completed",
+				"model":  "gpt-6.1-sol",
+				"usage":  map[string]any{"input_tokens": 150, "output_tokens": 10},
+			},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: %s\n\n", bDelta, bItem, bDone)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	home := t.TempDir()
+	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("TEST_KEY", "sk-test")
+
+	sessDir := filepath.Join(home, "sessions", "test-sess-1")
+	workDir := t.TempDir()
+	_ = os.MkdirAll(sessDir, 0o700)
+	cfg := DefaultConfig()
+	cfg["api_base"] = srv.URL
+	cfg["api_key_env"] = "TEST_KEY"
+	cfg["workdir"] = workDir
+	cfgBytes, _ := json.Marshal(cfg)
+	_ = os.WriteFile(filepath.Join(sessDir, "config.json"), cfgBytes, 0o600)
+	_ = os.WriteFile(filepath.Join(sessDir, "task.md"), []byte("Say hi"), 0o600)
+
+	ag := NewAgent(sessDir)
+	ag.LogToStderr = false
+	rc, err := ag.Run(context.Background())
+	if err != nil || rc != 0 {
+		t.Fatalf("Agent.Run failed: rc=%d err=%v summary=%v", rc, err, ag.Meta["finish_summary"])
+	}
+	if ag.Meta["status"] != "done" || ag.Meta["finish_summary"] != "Done!" {
+		t.Fatalf("unexpected meta: status=%v summary=%v", ag.Meta["status"], ag.Meta["finish_summary"])
+	}
+	if ag.metaInt("bash_calls") != 1 {
+		t.Fatalf("expected bash_calls=1, got %d", ag.metaInt("bash_calls"))
+	}
+
+	// Verify lossless call trace SHA round-trip.
+	tr, err := OpenTraceReader(TraceDir(sessDir))
+	if err != nil {
+		t.Fatalf("OpenTraceReader failed: %v", err)
+	}
+	body, expectedSHA, err := tr.ReconstructRequest(2)
+	if err != nil || expectedSHA == "" || body["input"] == nil {
+		t.Fatalf("ReconstructRequest(2) failed: err=%v sha=%q", err, expectedSHA)
+	}
+}
+
+func TestTranscriptRollbackOn400EditRejection(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"No tool output found for function call","code":"invalid_request_error"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "completed",
+			"model":  "gpt-6.1-sol",
+			"output": []any{map[string]any{
+				"type":    "message",
+				"role":    "assistant",
+				"content": []any{map[string]any{"type": "output_text", "text": "Recovered!"}},
+			}},
+			"usage": map[string]any{"input_tokens": 50, "output_tokens": 5},
+		})
+	}))
+	defer srv.Close()
+
+	home := t.TempDir()
+	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("TEST_KEY", "sk-test")
+
+	sessDir := filepath.Join(home, "sessions", "rollback-sess")
+	_ = os.MkdirAll(sessDir, 0o700)
+	cfg := DefaultConfig()
+	cfg["api_base"] = srv.URL
+	cfg["api_key_env"] = "TEST_KEY"
+	cfg["stream"] = false
+	cfg["workdir"] = t.TempDir()
+	cfgBytes, _ := json.Marshal(cfg)
+	_ = os.WriteFile(filepath.Join(sessDir, "config.json"), cfgBytes, 0o600)
+
+	ag := NewAgent(sessDir)
+	ag.LogToStderr = false
+	_, _ = ag.Start()
+	ag.Items = []json.RawMessage{ag.Provider.UserMessage([]map[string]any{{"type": "input_text", "text": "good initial"}})}
+	ag.SaveTranscript(true)
+
+	// Simulate an invalid edit to transcript.json before next submit.
+	badBytes, _ := MarshalTranscript([]json.RawMessage{ag.Provider.UserMessage([]map[string]any{{"type": "input_text", "text": "corrupted edit"}})})
+	_ = os.WriteFile(ag.TranscriptPath(), badBytes, 0o600)
+
+	status, summary, err := ag.Submit(context.Background(), "hello", nil, true, nil)
+	if err != nil || status != "replied" || summary != "Recovered!" {
+		t.Fatalf("expected rollback recovery, got status=%q summary=%q err=%v", status, summary, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 API calls (1 rejected + 1 recovered), got %d", calls.Load())
+	}
+}
+
+func TestResponsesWebSocketSteeringAndFallback(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	var sawSteer atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if websocket.IsWebSocketUpgrade(r) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			var req map[string]any
+			if err := conn.ReadJSON(&req); err != nil {
+				return
+			}
+			_ = conn.WriteJSON(map[string]any{
+				"type":     "response.created",
+				"response": map[string]any{"id": "resp_1"},
+			})
+			// Read steer message sent while streaming
+			go func() {
+				var steerMsg map[string]any
+				if conn.ReadJSON(&steerMsg) == nil && steerMsg["type"] == "response.steer" {
+					sawSteer.Store(true)
+					_ = conn.WriteJSON(map[string]any{"type": "response.steer.accepted"})
+				}
+			}()
+			time.Sleep(60 * time.Millisecond)
+			_ = conn.WriteJSON(map[string]any{"type": "response.output_text.delta", "delta": "part1"})
+			_ = conn.WriteJSON(map[string]any{
+				"type": "response.completed",
+				"response": map[string]any{
+					"status": "completed",
+					"output": []any{map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "part1"}}}},
+					"usage":  map[string]any{"input_tokens": 10, "output_tokens": 5},
+				},
+			})
+			if sawSteer.Load() {
+				_ = conn.WriteJSON(map[string]any{
+					"type":     "response.created",
+					"response": map[string]any{"id": "resp_2"},
+				})
+				_ = conn.WriteJSON(map[string]any{"type": "response.output_text.delta", "delta": "steered-reply"})
+				_ = conn.WriteJSON(map[string]any{
+					"type": "response.completed",
+					"response": map[string]any{
+						"status": "completed",
+						"output": []any{map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "steered-reply"}}}},
+						"usage":  map[string]any{"input_tokens": 12, "output_tokens": 6},
+					},
+				})
+			}
+			return
+		}
+	}))
+	defer srv.Close()
+
+	home := t.TempDir()
+	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("TEST_KEY", "sk-test")
+	sessDir := filepath.Join(home, "sessions", "ws-sess")
+	_ = os.MkdirAll(sessDir, 0o700)
+	cfg := DefaultConfig()
+	cfg["api_base"] = srv.URL
+	cfg["api_key_env"] = "TEST_KEY"
+	cfg["mid_turn_steering"] = true
+	cfg["workdir"] = t.TempDir()
+	b, _ := json.Marshal(cfg)
+	_ = os.WriteFile(filepath.Join(sessDir, "config.json"), b, 0o600)
+
+	ag := NewAgent(sessDir)
+	ag.LogToStderr = false
+	ag.Steerable = true
+	_, _ = ag.Start()
+
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		ag.QueueMessage("pivot now", nil)
+	}()
+
+	status, summary, err := ag.Submit(context.Background(), "start", nil, true, nil)
+	if err != nil || status != "replied" {
+		t.Fatalf("WS submit failed: status=%q err=%v", status, err)
+	}
+	if !sawSteer.Load() || !strings.Contains(summary, "steered-reply") {
+		t.Fatalf("expected steering continuation, sawSteer=%v summary=%q", sawSteer.Load(), summary)
+	}
+}
+
+func TestImageBlobsCaptureAndOutgoing(t *testing.T) {
+	sessDir := t.TempDir()
+	workDir := t.TempDir()
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4")
+	imgPath := filepath.Join(workDir, "dot.png")
+	if err := os.WriteFile(imgPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	msg, _ := json.Marshal(map[string]any{
+		"role": "user",
+		"content": []any{
+			map[string]any{"type": "input_image", "image_url": "dot.png"},
+		},
+	})
+	captured, changed := CaptureImages([]json.RawMessage{msg}, sessDir, workDir, 4_000_000)
+	if !changed {
+		t.Fatal("expected CaptureImages to rewrite local path")
+	}
+	sum := sha256.Sum256(pngBytes)
+	expectedRef := ImageSchemePrefix + hex.EncodeToString(sum[:])
+	if !strings.Contains(string(captured[0]), expectedRef) {
+		t.Fatalf("expected scheme ref %s in %s", expectedRef, string(captured[0]))
+	}
+	outgoing := OutgoingImages(captured, sessDir, ProviderAnthropic)
+	if !strings.Contains(string(outgoing[0]), `"media_type":"image/png"`) {
+		t.Fatalf("expected base64 anthropic image block, got %s", string(outgoing[0]))
+	}
+}
+
+func TestChatVendorQuirksAndAnthropicSSE(t *testing.T) {
+	// Test Anthropic streaming + prompt caching + Vertex URL
+	var sawCache bool
+	anthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["cache_control"] != nil {
+			sawCache = true
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":5,\"output_tokens\":0}}}\n\n")
+		_, _ = fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+		_, _ = fmt.Fprint(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello Claude\"}}\n\n")
+		_, _ = fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+		_, _ = fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n")
+	}))
+	defer anthSrv.Close()
+
+	home := t.TempDir()
+	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("ANTH_KEY", "sk-ant-test")
+	sessDir := filepath.Join(home, "sessions", "anth-sess")
+	_ = os.MkdirAll(sessDir, 0o700)
+	cfg := DefaultConfig()
+	cfg["provider"] = ProviderAnthropic
+	cfg["model"] = "claude-opus-5-5"
+	cfg["api_base"] = anthSrv.URL
+	cfg["api_key_env"] = "ANTH_KEY"
+	cfg["workdir"] = t.TempDir()
+	b, _ := json.Marshal(cfg)
+	_ = os.WriteFile(filepath.Join(sessDir, "config.json"), b, 0o600)
+
+	ag := NewAgent(sessDir)
+	ag.LogToStderr = false
+	_, _ = ag.Start()
+	st, rep, err := ag.Submit(context.Background(), "hi", nil, true, nil)
+	if err != nil || st != "replied" || rep != "Hello Claude" || !sawCache {
+		t.Fatalf("Anthropic submit failed: st=%q rep=%q sawCache=%v err=%v", st, rep, sawCache, err)
+	}
+
+	// Test Mistral Chat Completions ID mapping & tool->user bridge
+	chatProv := NewChatProvider()
+	agChat := NewAgent(t.TempDir())
+	agChat.Cfg["model"] = "mistral-large-4"
+	agChat.Items = []json.RawMessage{
+		json.RawMessage(`{"role":"assistant","content":"","tool_calls":[{"id":"long_call_id_123456","type":"function","function":{"name":"bash","arguments":"{}"}}]}`),
+		json.RawMessage(`{"role":"tool","tool_call_id":"long_call_id_123456","content":"ok"}`),
+		json.RawMessage(`{"role":"user","content":"next"}`),
+	}
+	body := chatProv.buildRequestBody(agChat, "https://api.mistral.ai/v1/chat/completions")
+	msgs := body["messages"].([]any)
+	// Expect system, assistant(tool_call), tool, assistant("Done."), user
+	if len(msgs) != 5 {
+		t.Fatalf("expected 5 mistral messages (with bridge), got %d", len(msgs))
+	}
+	bridge := msgs[3].(map[string]any)
+	if bridge["role"] != "assistant" || bridge["content"] != "Done." {
+		t.Fatalf("expected Mistral Done. bridge, got %+v", bridge)
+	}
+}

@@ -1,0 +1,721 @@
+package tui
+
+import (
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
+	xansi "github.com/charmbracelet/x/ansi"
+)
+
+type BlockKind string
+
+const (
+	BlockBanner        BlockKind = "banner"
+	BlockUserBand      BlockKind = "user_band"
+	BlockReplyMarkdown BlockKind = "reply_markdown"
+	BlockCommandGroup  BlockKind = "command_group"
+	BlockToolResult    BlockKind = "tool_result"
+	BlockDiff          BlockKind = "diff"
+	BlockContextEdit   BlockKind = "context_edit"
+	BlockNotice        BlockKind = "notice"
+	BlockTurnClose     BlockKind = "turn_close"
+)
+
+type CommandVerb string
+
+const (
+	VerbSearch CommandVerb = "Search"
+	VerbRead   CommandVerb = "Read"
+	VerbList   CommandVerb = "List"
+	VerbRun    CommandVerb = "Run"
+)
+
+type CommandItem struct {
+	Command string
+	Output  string
+	Exit    int
+	Verb    CommandVerb
+	Label   string
+}
+
+type LogBlock struct {
+	ID         int
+	Kind       BlockKind
+	TurnIndex  int
+	Text       string
+	Secondary  string
+	OK         bool
+	Duration   time.Duration
+	Commands   []CommandItem
+	Expanded   bool
+	OldLines   []string
+	NewLines   []string
+	StartLine  int
+	LineCount  int
+	PlainLines []string
+	Styled     []string
+}
+
+// LogDocument stores structured conversation blocks, caches rendered ANSI lines at the
+// active width, supports command folding (Ctrl-O), retry DropFrom, Alt+Up/Down user jumps,
+// Ctrl-F search highlights, and 5,000-line plain scrollback export.
+type LogDocument struct {
+	Blocks       []*LogBlock
+	Width        int
+	Palette      Palette
+	ExpandAll    bool
+	SearchQuery  string
+	NextID       int
+	lines        []string
+	plainLines   []string
+	matchLines   []int
+	activeMatch  int
+}
+
+func NewLogDocument(p Palette, width int) *LogDocument {
+	if width <= 0 {
+		width = 80
+	}
+	return &LogDocument{
+		Palette: p,
+		Width:   width,
+		NextID:  1,
+	}
+}
+
+func (d *LogDocument) AppendBanner(version string, infoLines []string, drawn bool) int {
+	id := d.NextID
+	d.NextID++
+	b := &LogBlock{
+		ID:       id,
+		Kind:     BlockBanner,
+		Text:     version,
+		OldLines: append([]string(nil), infoLines...),
+		OK:       drawn,
+	}
+	d.Blocks = append(d.Blocks, b)
+	d.renderBlock(b)
+	d.rebuildOffsets()
+	return id
+}
+
+func (d *LogDocument) AppendUserBand(text string, turnIdx int) int {
+	id := d.NextID
+	d.NextID++
+	b := &LogBlock{
+		ID:        id,
+		Kind:      BlockUserBand,
+		Text:      text,
+		TurnIndex: turnIdx,
+	}
+	d.Blocks = append(d.Blocks, b)
+	d.renderBlock(b)
+	d.rebuildOffsets()
+	return id
+}
+
+func (d *LogDocument) AppendReply(md string) int {
+	id := d.NextID
+	d.NextID++
+	b := &LogBlock{
+		ID:   id,
+		Kind: BlockReplyMarkdown,
+		Text: md,
+	}
+	d.Blocks = append(d.Blocks, b)
+	d.renderBlock(b)
+	d.rebuildOffsets()
+	return id
+}
+
+// AppendCommand appends a shell/bash command execution to the tail BlockCommandGroup
+// if the immediately preceding block is also a CommandGroup, enabling clean grouping/folding.
+func (d *LogDocument) AppendCommand(cmd, output string, exit int) int {
+	item := ClassifyCommand(cmd, output, exit)
+	if len(d.Blocks) > 0 && d.Blocks[len(d.Blocks)-1].Kind == BlockCommandGroup {
+		last := d.Blocks[len(d.Blocks)-1]
+		last.Commands = append(last.Commands, item)
+		d.renderBlock(last)
+		d.rebuildOffsets()
+		return last.ID
+	}
+	id := d.NextID
+	d.NextID++
+	b := &LogBlock{
+		ID:       id,
+		Kind:     BlockCommandGroup,
+		Commands: []CommandItem{item},
+	}
+	d.Blocks = append(d.Blocks, b)
+	d.renderBlock(b)
+	d.rebuildOffsets()
+	return id
+}
+
+func (d *LogDocument) AppendToolResult(label, body string, ok bool) int {
+	id := d.NextID
+	d.NextID++
+	b := &LogBlock{
+		ID:        id,
+		Kind:      BlockToolResult,
+		Text:      label,
+		Secondary: body,
+		OK:        ok,
+	}
+	d.Blocks = append(d.Blocks, b)
+	d.renderBlock(b)
+	d.rebuildOffsets()
+	return id
+}
+
+func (d *LogDocument) AppendDiff(title, diffText string) int {
+	id := d.NextID
+	d.NextID++
+	b := &LogBlock{
+		ID:        id,
+		Kind:      BlockDiff,
+		Text:      title,
+		Secondary: diffText,
+	}
+	d.Blocks = append(d.Blocks, b)
+	d.renderBlock(b)
+	d.rebuildOffsets()
+	return id
+}
+
+func (d *LogDocument) AppendContextEdit(label, note string) int {
+	id := d.NextID
+	d.NextID++
+	b := &LogBlock{
+		ID:        id,
+		Kind:      BlockContextEdit,
+		Text:      label,
+		Secondary: note,
+	}
+	d.Blocks = append(d.Blocks, b)
+	d.renderBlock(b)
+	d.rebuildOffsets()
+	return id
+}
+
+func (d *LogDocument) AppendNotice(msg string, ok bool) int {
+	id := d.NextID
+	d.NextID++
+	b := &LogBlock{
+		ID:   id,
+		Kind: BlockNotice,
+		Text: msg,
+		OK:   ok,
+	}
+	d.Blocks = append(d.Blocks, b)
+	d.renderBlock(b)
+	d.rebuildOffsets()
+	return id
+}
+
+func (d *LogDocument) AppendTurnClose(dur time.Duration, ok bool, note string) int {
+	id := d.NextID
+	d.NextID++
+	b := &LogBlock{
+		ID:        id,
+		Kind:      BlockTurnClose,
+		Duration:  dur,
+		OK:        ok,
+		Secondary: note,
+	}
+	d.Blocks = append(d.Blocks, b)
+	d.renderBlock(b)
+	d.rebuildOffsets()
+	return id
+}
+
+// DropFrom removes block with id and all subsequent blocks (for clean retry/rewind).
+func (d *LogDocument) DropFrom(id int) bool {
+	for i, b := range d.Blocks {
+		if b.ID == id {
+			d.Blocks = d.Blocks[:i]
+			d.rebuildOffsets()
+			return true
+		}
+	}
+	return false
+}
+
+func (d *LogDocument) LastBlockID() int {
+	if len(d.Blocks) == 0 {
+		return 0
+	}
+	return d.Blocks[len(d.Blocks)-1].ID
+}
+
+func (d *LogDocument) ToggleExpandAll() bool {
+	d.ExpandAll = !d.ExpandAll
+	for _, b := range d.Blocks {
+		if b.Kind == BlockCommandGroup || b.Kind == BlockToolResult {
+			d.renderBlock(b)
+		}
+	}
+	d.rebuildOffsets()
+	return d.ExpandAll
+}
+
+func (d *LogDocument) SetPalette(p Palette) {
+	if d.Palette.Name == p.Name {
+		return
+	}
+	d.Palette = p
+	d.Reflow(d.Width)
+}
+
+func (d *LogDocument) Reflow(width int) {
+	if width < 20 {
+		width = 20
+	}
+	d.Width = width
+	for _, b := range d.Blocks {
+		d.renderBlock(b)
+	}
+	d.rebuildOffsets()
+}
+
+func (d *LogDocument) Lines() []string {
+	return d.lines
+}
+
+func (d *LogDocument) LineCount() int {
+	return len(d.lines)
+}
+
+func (d *LogDocument) PlainText() string {
+	return strings.Join(d.plainLines, "\n")
+}
+
+// ScrollbackPlain returns up to maxLines plain lines for dumping to stdout after alt-screen exit.
+func (d *LogDocument) ScrollbackPlain(maxLines int) string {
+	if maxLines <= 0 || len(d.plainLines) <= maxLines {
+		return strings.Join(d.plainLines, "\n")
+	}
+	return strings.Join(d.plainLines[len(d.plainLines)-maxLines:], "\n")
+}
+
+// UserBandOffsets returns start line indices for each user turn band (for Alt+Up / Alt+Down).
+func (d *LogDocument) UserBandOffsets() []int {
+	var out []int
+	for _, b := range d.Blocks {
+		if b.Kind == BlockUserBand {
+			out = append(out, b.StartLine)
+		}
+	}
+	return out
+}
+
+// SetSearch finds matching lines for Ctrl-F search and returns match line indices.
+func (d *LogDocument) SetSearch(query string) []int {
+	d.SearchQuery = strings.TrimSpace(query)
+	d.matchLines = nil
+	d.activeMatch = 0
+	if d.SearchQuery == "" {
+		return nil
+	}
+	qLower := strings.ToLower(d.SearchQuery)
+	for i, pl := range d.plainLines {
+		if strings.Contains(strings.ToLower(pl), qLower) {
+			d.matchLines = append(d.matchLines, i)
+		}
+	}
+	return d.matchLines
+}
+
+func (d *LogDocument) NextMatch(delta int) (int, int, int) {
+	if len(d.matchLines) == 0 {
+		return -1, 0, 0
+	}
+	d.activeMatch = (d.activeMatch + delta) % len(d.matchLines)
+	if d.activeMatch < 0 {
+		d.activeMatch += len(d.matchLines)
+	}
+	return d.matchLines[d.activeMatch], d.activeMatch + 1, len(d.matchLines)
+}
+
+func (d *LogDocument) MatchSet() map[int]bool {
+	m := make(map[int]bool, len(d.matchLines))
+	for _, idx := range d.matchLines {
+		m[idx] = true
+	}
+	return m
+}
+
+// ExtractRange copies plain text between screen-clamped start and end lines.
+func (d *LogDocument) ExtractRange(startLine, startCol, endLine, endCol int) string {
+	if len(d.plainLines) == 0 {
+		return ""
+	}
+	if startLine > endLine || (startLine == endLine && startCol > endCol) {
+		startLine, endLine = endLine, startLine
+		startCol, endCol = endCol, startCol
+	}
+	if startLine < 0 {
+		startLine = 0
+	}
+	if endLine >= len(d.plainLines) {
+		endLine = len(d.plainLines) - 1
+	}
+	var out []string
+	for ln := startLine; ln <= endLine; ln++ {
+		runes := []rune(d.plainLines[ln])
+		a := 0
+		b := len(runes)
+		if ln == startLine && startCol > 0 {
+			a = startCol
+			if a > len(runes) {
+				a = len(runes)
+			}
+		}
+		if ln == endLine && endCol >= 0 && endCol+1 < len(runes) {
+			b = endCol + 1
+		}
+		if b < a {
+			b = a
+		}
+		out = append(out, string(runes[a:b]))
+	}
+	return strings.Join(out, "\n")
+}
+
+func (d *LogDocument) rebuildOffsets() {
+	d.lines = d.lines[:0]
+	d.plainLines = d.plainLines[:0]
+	cur := 0
+	for _, b := range d.Blocks {
+		b.StartLine = cur
+		b.LineCount = len(b.Styled)
+		d.lines = append(d.lines, b.Styled...)
+		for _, sl := range b.Styled {
+			d.plainLines = append(d.plainLines, xansi.Strip(sl))
+		}
+		cur += b.LineCount
+	}
+	if d.SearchQuery != "" {
+		d.SetSearch(d.SearchQuery)
+	}
+}
+
+func (d *LogDocument) renderBlock(b *LogBlock) {
+	p := d.Palette
+	w := d.Width
+	if w < 24 {
+		w = 24
+	}
+	pipe := StyleFG(p.Rule).Render(" │")
+	branch := StyleFG(p.Rule).Render(" ├─ ")
+	indent := StyleFG(p.Rule).Render(" │    ")
+	contentW := w - 6
+	if contentW < 16 {
+		contentW = 16
+	}
+
+	switch b.Kind {
+	case BlockBanner:
+		rows := Banner(p, b.Text, b.OldLines, b.OK)
+		b.Styled = append([]string{""}, rows...)
+		b.Styled = append(b.Styled, "")
+
+	case BlockUserBand:
+		bandBG := lipgloss.Color(p.Band)
+		bandStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Text))
+		chevStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Accent)).Bold(true)
+		padW := w - 3
+		if padW < 10 {
+			padW = 10
+		}
+		wrapped := WrapText(b.Text, padW-1)
+		out := make([]string, 0, len(wrapped)+1)
+		out = append(out, "")
+		for i, line := range wrapped {
+			prefix := "   "
+			if i == 0 {
+				prefix = " › "
+			}
+			fill := w - 3 - xansi.StringWidth(line)
+			if fill < 0 {
+				fill = 0
+			}
+			row := chevStyle.Render(prefix) + bandStyle.Render(line+strings.Repeat(" ", fill))
+			out = append(out, row)
+		}
+		out = append(out, pipe)
+		b.Styled = out
+
+	case BlockReplyMarkdown:
+		rendered := RenderMarkdown(b.Text, p, w-2)
+		out := make([]string, 0, len(rendered)+2)
+		for _, ln := range rendered {
+			out = append(out, "  "+ln)
+		}
+		out = append(out, "")
+		b.Styled = out
+
+	case BlockCommandGroup:
+		b.Styled = d.renderCommandGroup(b, pipe, branch, indent, contentW)
+
+	case BlockToolResult:
+		dot := StyleFG(p.OK).Render("●")
+		if !b.OK {
+			dot = StyleFG(p.Err).Render("●")
+		}
+		var out []string
+		out = append(out, branch+dot+" "+StyleFGBold(p.Text).Render(b.Text))
+		if strings.TrimSpace(b.Secondary) != "" {
+			raw := strings.Split(strings.TrimRight(strings.ReplaceAll(b.Secondary, "\r\n", "\n"), "\n"), "\n")
+			maxShow := 8
+			if d.ExpandAll || b.Expanded {
+				maxShow = 500
+			}
+			shown := raw
+			omitted := 0
+			if len(raw) > maxShow {
+				shown = raw[len(raw)-maxShow:]
+				omitted = len(raw) - maxShow
+			}
+			if omitted > 0 {
+				out = append(out, indent+StyleFG(p.Dim).Render(fmt.Sprintf("… %d earlier lines (Ctrl-O to expand)", omitted)))
+			}
+			for _, l := range shown {
+				for _, wl := range WrapText(l, contentW) {
+					out = append(out, indent+StyleFG(p.Dim).Render(wl))
+				}
+			}
+		}
+		out = append(out, pipe)
+		b.Styled = out
+
+	case BlockDiff:
+		var out []string
+		out = append(out, branch+StyleFGBold(p.Text).Render(b.Text))
+		diffLines := renderUnifiedDiff(b.Secondary, p, contentW)
+		for _, dl := range diffLines {
+			out = append(out, indent+dl)
+		}
+		out = append(out, pipe)
+		b.Styled = out
+
+	case BlockContextEdit:
+		line := " " + StyleFGBold(p.Text).Render("◆ "+b.Text)
+		if b.Secondary != "" {
+			line += StyleFG(p.Dim).Render(" · ") + StyleFG(p.Text).Render(b.Secondary)
+		}
+		b.Styled = []string{pipe, line, pipe}
+
+	case BlockNotice:
+		col := p.Dim
+		if b.OK {
+			col = p.OK
+		}
+		wrapped := WrapText(b.Text, contentW)
+		out := make([]string, 0, len(wrapped))
+		for i, wl := range wrapped {
+			if i == 0 {
+				out = append(out, "  "+StyleFG(col).Render("· "+wl))
+			} else {
+				out = append(out, "    "+StyleFG(col).Render(wl))
+			}
+		}
+		b.Styled = out
+
+	case BlockTurnClose:
+		icon := StyleFG(p.OK).Render("✓")
+		if !b.OK {
+			icon = StyleFG(p.Warn).Render("!")
+		}
+		label := fmt.Sprintf("Worked for %s", FormatDuration(b.Duration))
+		if !b.OK && b.Secondary != "" {
+			label = b.Secondary
+		} else if b.Secondary != "" {
+			label += " · " + b.Secondary
+		}
+		closeLine := StyleFG(p.Rule).Render(" ╰─ ") + icon + " " + StyleFG(p.Dim).Render(label)
+		b.Styled = []string{closeLine, ""}
+	}
+}
+
+func (d *LogDocument) renderCommandGroup(b *LogBlock, pipe, branch, indent string, contentW int) []string {
+	p := d.Palette
+	cmds := b.Commands
+	if len(cmds) == 0 {
+		return nil
+	}
+	expanded := d.ExpandAll || b.Expanded
+
+	counts := map[CommandVerb]int{}
+	var failed []CommandItem
+	for _, c := range cmds {
+		counts[c.Verb]++
+		if c.Exit != 0 {
+			failed = append(failed, c)
+		}
+	}
+
+	var out []string
+	if len(cmds) == 1 && !expanded {
+		c := cmds[0]
+		dot := StyleFG(p.OK).Render("●")
+		if c.Exit != 0 {
+			dot = StyleFG(p.Err).Render("●")
+		}
+		head := branch + dot + " " + StyleFGBold(p.Text).Render(string(c.Verb)) + " " + StyleFG(p.Dim).Render(truncateLabel(c.Label, contentW-10))
+		out = append(out, head)
+		if c.Exit != 0 || strings.TrimSpace(c.Output) != "" {
+			maxTail := 8
+			if c.Exit == 0 {
+				maxTail = 4
+			}
+			out = append(out, renderTailLines(c.Output, maxTail, indent, p, contentW)...)
+		}
+		out = append(out, pipe)
+		return out
+	}
+
+	if !expanded {
+		var parts []string
+		for _, v := range []CommandVerb{VerbSearch, VerbRead, VerbList, VerbRun} {
+			if n := counts[v]; n > 0 {
+				parts = append(parts, fmt.Sprintf("%s %d", strings.ToLower(string(v)), n))
+			}
+		}
+		summary := fmt.Sprintf("%d commands (%s)", len(cmds), strings.Join(parts, ", "))
+		if len(failed) > 0 {
+			summary += fmt.Sprintf(" · %d failed", len(failed))
+		}
+		dot := StyleFG(p.OK).Render("●")
+		if len(failed) > 0 {
+			dot = StyleFG(p.Err).Render("●")
+		}
+		out = append(out, branch+dot+" "+StyleFGBold(p.Text).Render(summary)+StyleFG(p.Dim).Render("  (Ctrl-O to expand)"))
+		showFailed := failed
+		if len(showFailed) > 3 {
+			showFailed = showFailed[len(showFailed)-3:]
+		}
+		for _, fc := range showFailed {
+			out = append(out, indent+StyleFG(p.Err).Render(fmt.Sprintf("exit %d: %s", fc.Exit, truncateLabel(fc.Command, contentW-12))))
+			out = append(out, renderTailLines(fc.Output, 8, indent+"  ", p, contentW-2)...)
+		}
+		out = append(out, pipe)
+		return out
+	}
+
+	// Expanded view: show all commands up to 500 output lines each.
+	for _, c := range cmds {
+		dot := StyleFG(p.OK).Render("●")
+		if c.Exit != 0 {
+			dot = StyleFG(p.Err).Render("●")
+		}
+		out = append(out, branch+dot+" "+StyleFGBold(p.Text).Render(string(c.Verb))+" "+StyleFG(p.Dim).Render(truncateLabel(c.Command, contentW-10)))
+		out = append(out, renderTailLines(c.Output, 500, indent, p, contentW)...)
+	}
+	out = append(out, pipe)
+	return out
+}
+
+func renderTailLines(output string, maxLines int, indent string, p Palette, width int) []string {
+	cleaned := strings.TrimRight(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	if cleaned == "" {
+		return nil
+	}
+	raw := strings.Split(cleaned, "\n")
+	omitted := 0
+	if len(raw) > maxLines {
+		omitted = len(raw) - maxLines
+		raw = raw[len(raw)-maxLines:]
+	}
+	var out []string
+	if omitted > 0 {
+		out = append(out, indent+StyleFG(p.Dim).Render(fmt.Sprintf("… %d lines hidden", omitted)))
+	}
+	for _, l := range raw {
+		for _, wl := range WrapText(xansi.Strip(l), width) {
+			out = append(out, indent+StyleFG(p.Dim).Render(wl))
+		}
+	}
+	return out
+}
+
+func renderUnifiedDiff(diffText string, p Palette, width int) []string {
+	lines := strings.Split(strings.ReplaceAll(diffText, "\r\n", "\n"), "\n")
+	var out []string
+	addStyle := lipgloss.NewStyle().Background(lipgloss.Color(p.AddBG)).Foreground(lipgloss.Color(p.Add))
+	delStyle := lipgloss.NewStyle().Background(lipgloss.Color(p.DelBG)).Foreground(lipgloss.Color(p.Del))
+	for _, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "+++") || strings.HasPrefix(l, "---"):
+			out = append(out, StyleFGBold(p.Text).Render(truncateLabel(l, width)))
+		case strings.HasPrefix(l, "@@"):
+			out = append(out, StyleFG(p.Code).Render(truncateLabel(l, width)))
+		case strings.HasPrefix(l, "+"):
+			for _, wl := range WrapText(l, width) {
+				out = append(out, addStyle.Render(PadRightANSI(wl, width)))
+			}
+		case strings.HasPrefix(l, "-"):
+			for _, wl := range WrapText(l, width) {
+				out = append(out, delStyle.Render(PadRightANSI(wl, width)))
+			}
+		default:
+			for _, wl := range WrapText(l, width) {
+				out = append(out, StyleFG(p.Dim).Render(wl))
+			}
+		}
+	}
+	return out
+}
+
+func truncateLabel(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if max <= 3 || len([]rune(s)) <= max {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:max-1]) + "…"
+}
+
+var pathArgRe = regexp.MustCompile(`[^\s"'|;&]+`)
+
+// ClassifyCommand classifies a shell/bash command into Search, Read, List, or Run
+// supporting both POSIX bash and Windows PowerShell/cmd verbs.
+func ClassifyCommand(cmd, output string, exit int) CommandItem {
+	trim := strings.TrimSpace(cmd)
+	low := strings.ToLower(trim)
+	verb := VerbRun
+	label := trim
+
+	fields := strings.Fields(trim)
+	first := ""
+	if len(fields) > 0 {
+		first = strings.ToLower(filepath.Base(strings.Trim(fields[0], `"'`)))
+	}
+	switch first {
+	case "rg", "grep", "egrep", "fgrep", "ag", "ack", "select-string", "findstr":
+		verb = VerbSearch
+	case "cat", "head", "tail", "less", "more", "nl", "sed", "get-content", "type":
+		if first != "sed" || !strings.Contains(low, " -i") {
+			verb = VerbRead
+		}
+	case "ls", "dir", "find", "fd", "tree", "get-childitem", "gci":
+		verb = VerbList
+	default:
+		if strings.HasPrefix(low, "git diff") || strings.HasPrefix(low, "git log") || strings.HasPrefix(low, "git show") || strings.HasPrefix(low, "git grep") {
+			verb = VerbSearch
+		} else if strings.HasPrefix(low, "git status") || strings.HasPrefix(low, "git branch") || strings.HasPrefix(low, "git ls-files") {
+			verb = VerbList
+		}
+	}
+	return CommandItem{
+		Command: trim,
+		Output:  output,
+		Exit:    exit,
+		Verb:    verb,
+		Label:   label,
+	}
+}

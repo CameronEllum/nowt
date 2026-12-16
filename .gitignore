@@ -1,0 +1,11 @@
+# Binaries
+/freehand
+/freehand.exe
+/freehand-linux-amd64
+*.exe
+*.test
+*.out
+
+# IDE / OS
+.DS_Store
+Thumbs.db

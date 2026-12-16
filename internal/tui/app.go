@@ -1,0 +1,1400 @@
+package tui
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+
+	"freehand/internal/attachments"
+	"freehand/internal/cli"
+	"freehand/internal/export"
+	"freehand/internal/models"
+	"freehand/internal/platform"
+	fhruntime "freehand/internal/runtime"
+	"freehand/internal/session"
+	"freehand/internal/snapshots"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+type agentEventMsg struct {
+	Kind string
+	Data map[string]any
+}
+
+type turnDoneMsg struct {
+	Status  string
+	Summary string
+	Err     error
+	Dur     time.Duration
+}
+
+type shellDoneMsg struct {
+	Command string
+	Output  string
+	Exit    int
+	Share   bool
+}
+
+type waitOutputMsg struct {
+	Text string
+}
+
+type loginDoneMsg struct {
+	Plugin    string
+	Providers []string
+	Err       error
+}
+
+type editorDoneMsg struct {
+	Err   error
+	Path  string
+	Label string
+	Draft bool
+}
+
+type catalogRefreshDoneMsg struct {
+	Count  int
+	Err    error
+	Reopen bool
+}
+
+type tickMsg struct {
+	At time.Time
+}
+
+type submitInitialMsg struct {
+	Text string
+}
+
+type Model struct {
+	SessDir      string
+	CWD          string
+	Agent        *fhruntime.Agent
+	Snaps        *snapshots.Snapshots
+	lastSnap     <-chan struct{}
+	Doc          *LogDocument
+	Input        *InputModel
+	Files        *FileIndex
+	Modal        *ModalState
+	Slam         *Slam
+	Palette      Palette
+	Width        int
+	Height       int
+	ScrollY      int
+	Follow       bool
+	Busy         bool
+	TurnStart    time.Time
+	TurnCount    int
+	Activity     string
+	StreamReply  strings.Builder
+	ShowThinking  bool
+	MouseEnabled  bool
+	BarKind       string
+	ShowAllModels bool
+
+	SearchMode   bool
+	SearchQuery  string
+	PendingCtrlC time.Time
+	PendingEsc   time.Time
+	TurnRetryID  int
+
+	DragActive bool
+	DragStartY int
+	DragStartX int
+
+	program  *tea.Program
+	quitting bool
+	draftTmp string
+}
+
+func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
+	cfg := ag.Cfg
+	themePref := fhruntime.CfgString(cfg, "theme", "auto")
+	pal := DetectTheme(themePref)
+	vi := cfg["vim_mode"] == true
+	mouse := cfg["mouse"] != false
+	showThink := cfg["show_thinking"] == true
+	barKind := fhruntime.CfgString(cfg, "context_bar", "line")
+
+	m := &Model{
+		SessDir:      sessDir,
+		CWD:          cwd,
+		Agent:        ag,
+		Snaps:        snapshots.NewSnapshots(sessDir, fhruntime.CfgString(cfg, "workdir", cwd)),
+		Doc:          NewLogDocument(pal, 100),
+		Input:        NewInputModel(cwd, vi),
+		Files:        LoadFileIndex(cwd),
+		Palette:      pal,
+		Width:        100,
+		Height:       32,
+		Follow:       true,
+		ShowThinking: showThink,
+		MouseEnabled: mouse,
+		BarKind:      barKind,
+	}
+	m.appendWelcomeBanner()
+	m.replaySessionHistory()
+	return m
+}
+
+func (m *Model) appendWelcomeBanner() {
+	prov := fhruntime.CfgString(m.Agent.Cfg, "provider", "")
+	model := fhruntime.CfgString(m.Agent.Cfg, "model", "")
+	eff := fhruntime.CfgString(m.Agent.Cfg, "reasoning_effort", "medium")
+	p := m.Palette
+	info := []string{
+		StyleFG(p.Text).Render(model) + StyleFG(p.Dim).Render(fmt.Sprintf(" · %s · effort %s", prov, eff)),
+		StyleFG(p.Dim).Render(m.CWD),
+		StyleFG(p.Dim).Render("? shortcuts · /help commands · ! shell"),
+	}
+	m.Doc.AppendBanner(fhruntime.Version, info, true)
+}
+
+func (m *Model) replaySessionHistory() {
+	timeline := export.Timeline(m.SessDir)
+	for _, ev := range timeline {
+		kind, _ := ev["kind"].(string)
+		switch kind {
+		case "user":
+			txt, _ := ev["text"].(string)
+			m.TurnCount++
+			m.Doc.AppendUserBand(txt, m.TurnCount)
+		case "assistant":
+			txt, _ := ev["text"].(string)
+			m.Doc.AppendReply(txt)
+		case "bash", "shell":
+			args, _ := ev["args"].(map[string]any)
+			cmdStr, _ := args["command"].(string)
+			var outStr string
+			exit := 0
+			if res, ok := ev["result"].(map[string]any); ok {
+				outStr, _ = res["output"].(string)
+				exit = int(jsonFloat(res["exit"]))
+			}
+			m.Doc.AppendCommand(cmdStr, outStr, exit)
+		case "edit":
+			label, _ := ev["label"].(string)
+			if label == "" {
+				label = "Context updated"
+			}
+			note, _ := ev["note"].(string)
+			m.Doc.AppendContextEdit(label, note)
+		}
+	}
+}
+
+func (m *Model) Init() tea.Cmd {
+	return m.scheduleTick()
+}
+
+func (m *Model) scheduleTick() tea.Cmd {
+	interval := 125 * time.Millisecond
+	if m.Slam != nil {
+		interval = time.Second / SlamRefresh
+	}
+	return tea.Tick(interval, func(t time.Time) tea.Msg {
+		return tickMsg{At: t}
+	})
+}
+
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case submitInitialMsg:
+		return m, m.submitMessage(msg.Text, nil)
+
+	case tea.WindowSizeMsg:
+		m.Width = msg.Width
+		m.Height = msg.Height
+		if m.Width < 24 {
+			m.Width = 24
+		}
+		if m.Height < 10 {
+			m.Height = 10
+		}
+		m.Doc.Reflow(m.Width)
+		m.clampScroll()
+		return m, nil
+
+	case tickMsg:
+		if m.Modal != nil && m.Modal.Kind == ModalWait {
+			m.Modal.WaitFrame++
+		}
+		if m.Slam != nil && m.Slam.Done(msg.At) {
+			m.Doc.AppendContextEdit(m.Slam.DoneLabel, m.Slam.Note)
+			m.Slam = nil
+			m.followBottom()
+		}
+		if m.Busy || m.Slam != nil || (m.Modal != nil && m.Modal.Kind == ModalWait) {
+			return m, m.scheduleTick()
+		}
+		return m, nil
+
+	case waitOutputMsg:
+		if m.Modal != nil && m.Modal.Kind == ModalWait {
+			m.Modal.AppendWaitOutput(msg.Text)
+		}
+		return m, nil
+
+	case loginDoneMsg:
+		if m.Modal != nil && m.Modal.Kind == ModalWait {
+			m.Modal = nil
+		}
+		if msg.Err != nil {
+			m.Doc.AppendNotice("Sign-in failed ("+msg.Plugin+"): "+msg.Err.Error(), false)
+		} else {
+			m.Doc.AppendNotice("Signed in with "+msg.Plugin+".", true)
+			if len(msg.Providers) > 0 {
+				prov := msg.Providers[0]
+				m.Agent.Cfg["provider"] = prov
+				m.Agent.Cfg["auth"] = "oauth:" + msg.Plugin
+				if msg.Plugin == "chatgpt" {
+					m.Agent.Cfg["auth"] = "auto"
+				}
+				_ = session.SetDefaultProvider(prov, map[string]any{"auth": m.Agent.Cfg["auth"]})
+			}
+		}
+		m.followBottom()
+		return m, nil
+
+	case catalogRefreshDoneMsg:
+		if m.Modal != nil && m.Modal.Kind == ModalWait {
+			m.Modal = nil
+		}
+		if msg.Err != nil {
+			m.Doc.AppendNotice("Catalog refresh failed: "+msg.Err.Error(), false)
+			m.followBottom()
+			return m, nil
+		}
+		m.Doc.AppendNotice(fmt.Sprintf("Saved %d models to %s.", msg.Count, models.CatalogPath()), true)
+		m.followBottom()
+		if msg.Reopen {
+			return m, m.openModelModal()
+		}
+		return m, nil
+
+	case editorDoneMsg:
+		if msg.Draft && m.draftTmp != "" {
+			if raw, err := os.ReadFile(m.draftTmp); err == nil {
+				m.Input.SetValue(strings.TrimRight(string(raw), "\r\n"))
+			}
+			_ = os.Remove(m.draftTmp)
+			m.draftTmp = ""
+		} else if msg.Err == nil && msg.Label != "" {
+			m.Agent.LoadTranscriptIfEdited("after editor")
+			m.Doc.AppendNotice("Edited "+msg.Label+".", true)
+		}
+		m.followBottom()
+		return m, nil
+
+	case shellDoneMsg:
+		if m.Modal != nil && m.Modal.Kind == ModalWait {
+			m.Modal = nil
+		}
+		m.Doc.AppendCommand(msg.Command, msg.Output, msg.Exit)
+		if msg.Share {
+			shareText := fmt.Sprintf("[user shell] $ %s (exit %d)\n%s", msg.Command, msg.Exit, msg.Output)
+			_ = m.Agent.AddUserContext(shareText)
+			m.Doc.AppendNotice("Shared shell output into conversation context.", true)
+		}
+		m.followBottom()
+		return m, nil
+
+	case agentEventMsg:
+		m.handleAgentEvent(msg.Kind, msg.Data)
+		return m, nil
+
+	case turnDoneMsg:
+		m.Busy = false
+		m.Activity = ""
+		if txt := strings.TrimSpace(m.StreamReply.String()); txt != "" {
+			m.Doc.AppendReply(txt)
+			m.StreamReply.Reset()
+		}
+		dur := msg.Dur
+		if dur <= 0 && !m.TurnStart.IsZero() {
+			dur = time.Since(m.TurnStart)
+		}
+		ok := msg.Status == "replied" || msg.Status == "done"
+		note := msg.Summary
+		if msg.Err != nil {
+			ok = false
+			note = msg.Err.Error()
+		}
+		m.Doc.AppendTurnClose(dur, ok, note)
+		if m.Snaps != nil && m.Snaps.Disabled == "" {
+			ch := make(chan struct{})
+			m.lastSnap = ch
+			go func() {
+				defer close(ch)
+				_, _ = m.Snaps.Checkpoint(truncateLabel(msg.Summary, 64))
+			}()
+		}
+		m.followBottom()
+		return m, nil
+
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
+
+	case tea.KeyMsg:
+		return m.handleKey(msg)
+	}
+	return m, nil
+}
+
+func (m *Model) handleAgentEvent(kind string, data map[string]any) {
+	switch kind {
+	case "model_call":
+		m.Activity = "Thinking"
+	case "reasoning":
+		m.Activity = "Reasoning"
+		if m.ShowThinking {
+			if txt, _ := data["text"].(string); strings.TrimSpace(txt) != "" {
+				m.Doc.AppendNotice("thinking: "+truncateLabel(txt, 140), false)
+			}
+		}
+	case "text":
+		m.Activity = "Writing"
+		if txt, _ := data["text"].(string); txt != "" {
+			m.StreamReply.WriteString(txt)
+		} else if delta, _ := data["delta"].(string); delta != "" {
+			m.StreamReply.WriteString(delta)
+		}
+	case "tool_start":
+		tool, _ := data["tool"].(string)
+		m.Activity = "Running " + tool
+		if txt := strings.TrimSpace(m.StreamReply.String()); txt != "" {
+			m.Doc.AppendReply(txt)
+			m.StreamReply.Reset()
+		}
+	case "tool_end":
+		tool, _ := data["tool"].(string)
+		outStr, _ := data["output"].(string)
+		if tool == "bash" || tool == "shell" {
+			cmdStr, _ := data["command"].(string)
+			exit := int(jsonFloat(data["exit"]))
+			m.Doc.AppendCommand(cmdStr, outStr, exit)
+		} else {
+			m.Doc.AppendToolResult(tool, outStr, data["ok"] != false)
+		}
+	case "transcript_edit", "context_edit":
+		before := jsonFloat(data["before_pct"])
+		after := jsonFloat(data["after_pct"])
+		note, _ := data["note"].(string)
+		if before > 0 || after > 0 {
+			m.Slam = NewSlam(before, after, note, data["by_model"] != false)
+		} else {
+			label, _ := data["label"].(string)
+			if label == "" {
+				label = "Context edited"
+			}
+			m.Doc.AppendContextEdit(label, note)
+		}
+	case "retry":
+		if msgStr, _ := data["error"].(string); msgStr != "" {
+			m.Activity = "Retrying"
+			m.Doc.AppendNotice("Retrying: "+truncateLabel(msgStr, 100), false)
+		}
+	case "steered":
+		if txt, _ := data["text"].(string); txt != "" {
+			m.TurnCount++
+			m.Doc.AppendUserBand(txt, m.TurnCount)
+		}
+	}
+	m.followBottom()
+}
+
+func (m *Model) agentObserver() func(kind string, data map[string]any) {
+	return func(kind string, data map[string]any) {
+		if m.program != nil {
+			m.program.Send(agentEventMsg{Kind: kind, Data: fhruntime.CloneMap(data)})
+		}
+	}
+}
+
+func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if m.Modal != nil {
+		return m, nil
+	}
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		m.scrollBy(-3)
+	case tea.MouseButtonWheelDown:
+		m.scrollBy(3)
+	case tea.MouseButtonLeft:
+		vpH := m.viewportHeight()
+		docLine := m.ScrollY + msg.Y
+		switch msg.Action {
+		case tea.MouseActionPress:
+			if msg.Y < vpH {
+				m.DragActive = true
+				m.DragStartY = docLine
+				m.DragStartX = msg.X
+			}
+		case tea.MouseActionRelease:
+			if m.DragActive {
+				m.DragActive = false
+				if docLine != m.DragStartY || msg.X != m.DragStartX {
+					sel := m.Doc.ExtractRange(m.DragStartY, m.DragStartX, docLine, msg.X)
+					if strings.TrimSpace(sel) != "" {
+						if err := platform.CopyText(sel); err == nil {
+							m.Doc.AppendNotice("Copied selection to clipboard.", true)
+						}
+					}
+				}
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+
+	// Modal intercepts all keystrokes when open.
+	if m.Modal != nil {
+		return m.handleModalKey(msg)
+	}
+
+	// Search bar mode (Ctrl-F).
+	if m.SearchMode {
+		switch key {
+		case "esc":
+			m.SearchMode = false
+			m.SearchQuery = ""
+			m.Doc.SetSearch("")
+		case "enter":
+			if line, _, total := m.Doc.NextMatch(1); total > 0 && line >= 0 {
+				m.scrollToLine(line)
+			}
+		case "shift+enter", "up":
+			if line, _, total := m.Doc.NextMatch(-1); total > 0 && line >= 0 {
+				m.scrollToLine(line)
+			}
+		case "backspace":
+			r := []rune(m.SearchQuery)
+			if len(r) > 0 {
+				m.SearchQuery = string(r[:len(r)-1])
+				hits := m.Doc.SetSearch(m.SearchQuery)
+				if len(hits) > 0 {
+					m.scrollToLine(hits[0])
+				}
+			}
+		default:
+			if len(msg.Runes) > 0 {
+				m.SearchQuery += string(msg.Runes)
+				hits := m.Doc.SetSearch(m.SearchQuery)
+				if len(hits) > 0 {
+					m.scrollToLine(hits[0])
+				}
+			}
+		}
+		return m, nil
+	}
+
+	// Reverse history search (Ctrl-R).
+	if m.Input.HistSearchActive {
+		switch key {
+		case "esc":
+			m.Input.HistSearchActive = false
+		case "ctrl+r":
+			if len(m.Input.HistSearchHits) > 0 {
+				m.Input.HistSearchIdx = (m.Input.HistSearchIdx + 1) % len(m.Input.HistSearchHits)
+			}
+		case "enter":
+			if m.Input.HistSearchIdx >= 0 && m.Input.HistSearchIdx < len(m.Input.HistSearchHits) {
+				m.Input.SetValue(m.Input.HistSearchHits[m.Input.HistSearchIdx])
+			}
+			m.Input.HistSearchActive = false
+		case "backspace":
+			r := []rune(m.Input.HistSearchQuery)
+			if len(r) > 0 {
+				m.Input.HistSearchQuery = string(r[:len(r)-1])
+				m.Input.UpdateHistorySearch()
+			}
+		default:
+			if len(msg.Runes) > 0 {
+				m.Input.HistSearchQuery += string(msg.Runes)
+				m.Input.UpdateHistorySearch()
+			}
+		}
+		return m, nil
+	}
+
+	// Global shortcuts
+	switch key {
+	case "ctrl+c":
+		if m.Busy {
+			m.Agent.Cancel()
+			m.Doc.AppendNotice("Cancelling current turn…", false)
+			m.followBottom()
+			return m, nil
+		}
+		now := time.Now()
+		if !m.PendingCtrlC.IsZero() && now.Sub(m.PendingCtrlC) < 1500*time.Millisecond {
+			m.quitting = true
+			return m, tea.Quit
+		}
+		m.PendingCtrlC = now
+		m.Doc.AppendNotice("Press Ctrl-C again to exit.", false)
+		m.followBottom()
+		return m, nil
+
+	case "esc":
+		if len(m.Input.Completions) > 0 {
+			m.Input.Completions = nil
+			m.Input.CompKind = ""
+			return m, nil
+		}
+		if m.Busy {
+			m.Agent.Cancel()
+			m.Doc.AppendNotice("Stopping current turn…", false)
+			m.followBottom()
+			return m, nil
+		}
+		if m.Input.ViEnabled && m.Input.ViMode == "insert" {
+			m.Input.ViMode = "normal"
+			return m, nil
+		}
+		now := time.Now()
+		if !m.PendingEsc.IsZero() && now.Sub(m.PendingEsc) < 600*time.Millisecond {
+			m.PendingEsc = time.Time{}
+			return m, m.openRewindModal()
+		}
+		m.PendingEsc = now
+		return m, nil
+
+	case "ctrl+o":
+		exp := m.Doc.ToggleExpandAll()
+		state := "folded"
+		if exp {
+			state = "expanded"
+		}
+		m.Doc.AppendNotice("Command outputs "+state+".", true)
+		m.followBottom()
+		return m, nil
+
+	case "ctrl+f":
+		m.SearchMode = true
+		m.SearchQuery = ""
+		return m, nil
+
+	case "ctrl+r":
+		m.Input.HistSearchActive = true
+		m.Input.HistSearchQuery = ""
+		m.Input.UpdateHistorySearch()
+		return m, nil
+
+	case "ctrl+v":
+		imgData, clipName, err := platform.ReadClipboardImage()
+		if err != nil {
+			m.Doc.AppendNotice("Clipboard image unavailable: "+err.Error(), false)
+			m.followBottom()
+			return m, nil
+		}
+		if clipName == "" {
+			clipName = "clipboard"
+		}
+		prep, mime, err := attachments.Prepare(imgData, clipName, attachments.Budget(m.Agent.Cfg))
+		if err != nil {
+			m.Doc.AppendNotice("Clipboard image error: "+err.Error(), false)
+			m.followBottom()
+			return m, nil
+		}
+		m.Input.AddImage(prep, mime, clipName)
+		return m, nil
+
+	case "ctrl+g":
+		tmp, err := os.CreateTemp("", "freehand-draft-*.md")
+		if err != nil {
+			return m, nil
+		}
+		_, _ = tmp.WriteString(m.Input.Value())
+		_ = tmp.Close()
+		m.draftTmp = tmp.Name()
+		argv := platform.ResolveTerminalEditor(m.draftTmp, true)
+		if len(argv) == 0 {
+			return m, nil
+		}
+		cmd := exec.Command(argv[0], argv[1:]...)
+		return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+			return editorDoneMsg{Err: err, Path: m.draftTmp, Draft: true}
+		})
+
+	case "alt+p":
+		if !m.Busy {
+			return m, m.openModelModal()
+		}
+		return m, nil
+
+	case "alt+up":
+		offs := m.Doc.UserBandOffsets()
+		for i := len(offs) - 1; i >= 0; i-- {
+			if offs[i] < m.ScrollY {
+				m.scrollToLine(offs[i])
+				return m, nil
+			}
+		}
+		if len(offs) > 0 {
+			m.scrollToLine(offs[0])
+		}
+		return m, nil
+
+	case "alt+down":
+		offs := m.Doc.UserBandOffsets()
+		for _, off := range offs {
+			if off > m.ScrollY {
+				m.scrollToLine(off)
+				return m, nil
+			}
+		}
+		m.followBottom()
+		return m, nil
+
+	case "pgup":
+		m.scrollBy(-maxInt(1, m.viewportHeight()/2))
+		return m, nil
+
+	case "pgdown":
+		m.scrollBy(maxInt(1, m.viewportHeight()/2))
+		return m, nil
+
+	case "?":
+		if len(m.Input.Runes) == 0 {
+			m.Modal = NewHelpModal()
+			return m, nil
+		}
+	}
+
+	// Vi normal mode navigation in composer
+	if m.Input.ViEnabled && m.Input.ViMode == "normal" {
+		switch key {
+		case "i":
+			m.Input.ViMode = "insert"
+			return m, nil
+		case "a":
+			m.Input.MoveRight()
+			m.Input.ViMode = "insert"
+			return m, nil
+		case "h", "left":
+			m.Input.MoveLeft()
+			return m, nil
+		case "l", "right":
+			m.Input.MoveRight()
+			return m, nil
+		case "0":
+			m.Input.Home()
+			return m, nil
+		case "$":
+			m.Input.End()
+			return m, nil
+		case "x":
+			m.Input.DeleteForward()
+			return m, nil
+		case "b":
+			m.Input.MoveWordLeft()
+			return m, nil
+		case "w":
+			m.Input.MoveWordRight()
+			return m, nil
+		case "enter":
+			return m.handleSubmit()
+		}
+		return m, nil
+	}
+
+	// Completion navigation
+	if len(m.Input.Completions) > 0 {
+		switch key {
+		case "tab":
+			m.Input.AcceptCompletion()
+			return m, nil
+		case "up":
+			m.Input.CompIdx--
+			if m.Input.CompIdx < 0 {
+				m.Input.CompIdx = len(m.Input.Completions) - 1
+			}
+			return m, nil
+		case "down":
+			m.Input.CompIdx = (m.Input.CompIdx + 1) % len(m.Input.Completions)
+			return m, nil
+		}
+	}
+
+	switch key {
+	case "enter":
+		if len(m.Input.Completions) > 0 && strings.HasPrefix(m.Input.Value(), "/") && !strings.Contains(m.Input.Value(), " ") {
+			m.Input.AcceptCompletion()
+		}
+		return m.handleSubmit()
+	case "ctrl+j", "alt+enter", "shift+enter":
+		m.Input.InsertText("\n", false)
+	case "left":
+		m.Input.MoveLeft()
+	case "right":
+		m.Input.MoveRight()
+	case "ctrl+a", "home":
+		m.Input.Home()
+	case "ctrl+e", "end":
+		m.Input.End()
+	case "ctrl+u":
+		m.Input.KillToStart()
+	case "ctrl+k":
+		m.Input.KillToEnd()
+	case "ctrl+w", "alt+backspace":
+		m.Input.BackspaceWord()
+	case "alt+left", "alt+b":
+		m.Input.MoveWordLeft()
+	case "alt+right", "alt+f":
+		m.Input.MoveWordRight()
+	case "backspace":
+		m.Input.Backspace()
+	case "delete":
+		m.Input.DeleteForward()
+	case "up":
+		if m.Input.History != nil {
+			if prev, ok := m.Input.History.Prev(m.Input.Value()); ok {
+				m.Input.SetValue(prev)
+			}
+		}
+	case "down":
+		if m.Input.History != nil {
+			if next, ok := m.Input.History.Next(); ok {
+				m.Input.SetValue(next)
+			}
+		}
+	default:
+		if len(msg.Runes) > 0 {
+			m.Input.InsertText(string(msg.Runes), msg.Paste)
+		}
+	}
+
+	m.Input.RefreshCompletions(m.Files, AllSlashCompletions(m.CWD, m.Agent.Cfg["project_instructions"] != false))
+	return m, nil
+}
+
+func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	mod := m.Modal
+
+	switch mod.Kind {
+	case ModalHelp:
+		if key == "esc" || key == "?" || key == "enter" || key == "q" {
+			m.Modal = nil
+		}
+		return m, nil
+
+	case ModalWait:
+		switch key {
+		case "ctrl+o":
+			mod.WaitExpand = !mod.WaitExpand
+		case "esc":
+			m.Modal = nil
+		}
+		return m, nil
+
+	case ModalConfirm:
+		switch key {
+		case "left", "right", "tab":
+			mod.YesFocused = !mod.YesFocused
+		case "y", "Y":
+			m.Modal = nil
+			if mod.OnDone != nil {
+				mod.OnDone(ModalAction{Kind: ModalConfirm, ID: mod.ID, Confirmed: true})
+			}
+		case "n", "N", "esc":
+			m.Modal = nil
+			if mod.OnDone != nil {
+				mod.OnDone(ModalAction{Kind: ModalConfirm, ID: mod.ID, Confirmed: false})
+			}
+		case "enter":
+			yes := mod.YesFocused
+			m.Modal = nil
+			if mod.OnDone != nil {
+				mod.OnDone(ModalAction{Kind: ModalConfirm, ID: mod.ID, Confirmed: yes})
+			}
+		}
+		return m, nil
+
+	case ModalAsk, ModalSecret:
+		switch key {
+		case "esc":
+			m.Modal = nil
+			if mod.OnDone != nil {
+				mod.OnDone(ModalAction{Kind: mod.Kind, ID: mod.ID, Confirmed: false})
+			}
+		case "enter":
+			txt := mod.Input
+			m.Modal = nil
+			if mod.OnDone != nil {
+				mod.OnDone(ModalAction{Kind: mod.Kind, ID: mod.ID, Confirmed: true, Text: txt})
+			}
+		case "backspace":
+			r := []rune(mod.Input)
+			if len(r) > 0 {
+				mod.Input = string(r[:len(r)-1])
+			}
+		default:
+			if len(msg.Runes) > 0 {
+				mod.Input += string(msg.Runes)
+			}
+		}
+		return m, nil
+
+	case ModalSelect:
+		if mod.CustomMode {
+			switch key {
+			case "esc", "tab":
+				mod.CustomMode = false
+			case "enter":
+				txt := strings.TrimSpace(mod.Input)
+				m.Modal = nil
+				if mod.OnDone != nil && txt != "" {
+					mod.OnDone(ModalAction{Kind: ModalSelect, ID: mod.ID, Confirmed: true, Text: txt})
+				}
+			case "backspace":
+				r := []rune(mod.Input)
+				if len(r) > 0 {
+					mod.Input = string(r[:len(r)-1])
+				}
+			default:
+				if len(msg.Runes) > 0 {
+					mod.Input += string(msg.Runes)
+				}
+			}
+			return m, nil
+		}
+		if mod.AllowCustom && key == "tab" {
+			mod.CustomMode = true
+			return m, nil
+		}
+		if _, isExtra := mod.ExtraKeys[key]; isExtra && (!mod.Filterable || len(key) > 1) {
+			var optPtr *SelectOption
+			if len(mod.Filtered) > 0 && mod.Cursor >= 0 && mod.Cursor < len(mod.Filtered) && !mod.Filtered[mod.Cursor].Header {
+				opt := mod.Filtered[mod.Cursor]
+				optPtr = &opt
+			}
+			m.Modal = nil
+			if mod.OnDone != nil {
+				mod.OnDone(ModalAction{Kind: ModalSelect, ID: mod.ID, Confirmed: true, Option: optPtr, Extra: key})
+			}
+			if m.Modal != nil && m.Modal.Kind == ModalWait {
+				return m, m.scheduleTick()
+			}
+			return m, nil
+		}
+		switch key {
+		case "esc":
+			m.Modal = nil
+			if mod.OnDone != nil {
+				mod.OnDone(ModalAction{Kind: ModalSelect, ID: mod.ID, Confirmed: false})
+			}
+		case "up", "ctrl+p":
+			mod.MoveCursor(-1)
+		case "down", "ctrl+n":
+			mod.MoveCursor(1)
+		case "enter":
+			if len(mod.Filtered) == 0 || mod.Cursor < 0 || mod.Cursor >= len(mod.Filtered) || mod.Filtered[mod.Cursor].Header {
+				return m, nil
+			}
+			opt := mod.Filtered[mod.Cursor]
+			m.Modal = nil
+			if mod.OnDone != nil {
+				mod.OnDone(ModalAction{Kind: ModalSelect, ID: mod.ID, Confirmed: true, Option: &opt})
+			}
+		case "backspace":
+			if mod.Filterable {
+				r := []rune(mod.Filter)
+				if len(r) > 0 {
+					mod.Filter = string(r[:len(r)-1])
+					mod.ApplyFilter()
+				}
+			}
+		default:
+			if mod.Filterable && len(msg.Runes) > 0 {
+				mod.Filter += string(msg.Runes)
+				mod.ApplyFilter()
+			}
+		}
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m *Model) handleSubmit() (tea.Model, tea.Cmd) {
+	text, imgs := m.Input.Expand()
+	rawTrim := strings.TrimSpace(m.Input.Value())
+	if rawTrim == "" && len(imgs) == 0 {
+		return m, nil
+	}
+	if m.Input.History != nil && rawTrim != "" {
+		m.Input.History.Push(rawTrim)
+	}
+	m.Input.Clear()
+
+	// ! / !! shell escape
+	if strings.HasPrefix(strings.TrimLeftFunc(rawTrim, unicode.IsSpace), "!") {
+		trim := strings.TrimLeftFunc(rawTrim, unicode.IsSpace)
+		share := true
+		cmdText := strings.TrimSpace(strings.TrimPrefix(trim, "!"))
+		if strings.HasPrefix(trim, "!!") {
+			share = false
+			cmdText = strings.TrimSpace(strings.TrimPrefix(trim, "!!"))
+		}
+		if cmdText == "" {
+			return m, nil
+		}
+		return m, m.runUserShell(cmdText, share)
+	}
+
+	// Slash command
+	if strings.HasPrefix(text, "/") {
+		return m, m.handleSlashCommand(text)
+	}
+
+	return m, m.submitMessage(text, imgs)
+}
+
+func (m *Model) runUserShell(cmdText string, share bool) tea.Cmd {
+	m.Modal = NewWaitModal("shell_wait", "Running shell command", cmdText)
+	argv := m.Agent.Shell.CommandArgs(cmdText)
+	return func() tea.Msg {
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Dir = m.CWD
+		pr, _ := cmd.StdoutPipe()
+		cmd.Stderr = cmd.Stdout
+		var outBuf strings.Builder
+		if err := cmd.Start(); err == nil && pr != nil {
+			sc := bufio.NewScanner(pr)
+			for sc.Scan() {
+				line := sc.Text()
+				outBuf.WriteString(line + "\n")
+				if m.program != nil {
+					m.program.Send(waitOutputMsg{Text: line})
+				}
+			}
+			waitErr := cmd.Wait()
+			exit := 0
+			if waitErr != nil {
+				exit = 1
+				if ee, ok := waitErr.(*exec.ExitError); ok {
+					exit = ee.ExitCode()
+				}
+			}
+			return shellDoneMsg{Command: cmdText, Output: outBuf.String(), Exit: exit, Share: share}
+		}
+		rawOut, err := cmd.CombinedOutput()
+		exit := 0
+		if err != nil {
+			exit = 1
+			if ee, ok := err.(*exec.ExitError); ok {
+				exit = ee.ExitCode()
+			}
+		}
+		return shellDoneMsg{Command: cmdText, Output: string(rawOut), Exit: exit, Share: share}
+	}
+}
+
+func (m *Model) submitMessage(text string, imgs []PlaceholderToken) tea.Cmd {
+	var dataParts []map[string]any
+	for _, im := range imgs {
+		if len(im.Image) == 0 || im.MIME == "" {
+			continue
+		}
+		b64 := base64.StdEncoding.EncodeToString(im.Image)
+		dataParts = append(dataParts, map[string]any{
+			"type": "image_url",
+			"image_url": map[string]any{
+				"url": "data:" + im.MIME + ";base64," + b64,
+			},
+		})
+	}
+	if text == "" && len(dataParts) > 0 {
+		text = "(see the image)"
+	}
+
+	if m.Busy {
+		m.Agent.QueueMessage(text, dataParts)
+		m.Doc.AppendNotice("Queued steering message: "+truncateLabel(text, 70), true)
+		m.followBottom()
+		return nil
+	}
+
+	if prob := session.CredentialsProblem(m.Agent.Cfg); prob != "" {
+		m.Doc.AppendNotice(prob+" Run /login to sign in.", false)
+		m.followBottom()
+		return nil
+	}
+
+	m.Busy = true
+	m.TurnStart = time.Now()
+	m.Activity = "Thinking"
+	m.TurnCount++
+	m.Doc.AppendUserBand(text, m.TurnCount)
+	m.followBottom()
+
+	return tea.Batch(m.scheduleTick(), func() tea.Msg {
+		start := time.Now()
+		status, summary, err := m.Agent.Submit(context.Background(), text, dataParts, true, nil)
+		return turnDoneMsg{
+			Status:  status,
+			Summary: summary,
+			Err:     err,
+			Dur:     time.Since(start),
+		}
+	})
+}
+
+func (m *Model) View() string {
+	if m.quitting {
+		return ""
+	}
+	if m.Modal != nil {
+		return m.Modal.Render(m.Width, m.Height, m.Palette)
+	}
+
+	p := m.Palette
+	compLines := m.Input.RenderLines(m.Width, p, "Ask anything… (/help, @file, !shell)", !m.SearchMode)
+	if m.SearchMode {
+		matchNote := ""
+		if line, cur, total := m.Doc.NextMatch(0); total > 0 && line >= 0 {
+			matchNote = fmt.Sprintf("  (%d/%d matches)", cur, total)
+		} else if m.SearchQuery != "" {
+			matchNote = "  (0 matches)"
+		}
+		compLines = []string{
+			StyleFG(p.Rule).Render(strings.Repeat("─", m.Width)),
+			" " + StyleFGBold(p.Accent).Render("Search: ") + StyleFG(p.Text).Render(m.SearchQuery) + lipgloss.NewStyle().Reverse(true).Render(" ") + StyleFG(p.Dim).Render(matchNote),
+			StyleFG(p.Rule).Render(strings.Repeat("─", m.Width)),
+		}
+	}
+
+	footerLine := m.renderFooter()
+	activityLines := m.renderActivity()
+
+	reserved := len(compLines) + 1 + len(activityLines)
+	vpH := m.Height - reserved
+	if vpH < 3 {
+		vpH = 3
+	}
+
+	docLines := m.Doc.Lines()
+	maxScroll := len(docLines) - vpH
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	scroll := m.ScrollY
+	if m.Follow || scroll > maxScroll {
+		scroll = maxScroll
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+
+	matchSet := m.Doc.MatchSet()
+	viewLines := make([]string, vpH)
+	for i := 0; i < vpH; i++ {
+		idx := scroll + i
+		if idx < len(docLines) {
+			ln := docLines[idx]
+			if m.SearchMode && matchSet[idx] {
+				ln = StyleFGBold(p.Warn).Render("▸") + " " + ln
+			}
+			viewLines[i] = ln
+		} else {
+			viewLines[i] = ""
+		}
+	}
+
+	var all []string
+	all = append(all, viewLines...)
+	all = append(all, activityLines...)
+	all = append(all, compLines...)
+	all = append(all, footerLine)
+	return strings.Join(all, "\n")
+}
+
+func (m *Model) renderActivity() []string {
+	p := m.Palette
+	if m.Slam != nil && !m.Slam.Done(time.Now()) {
+		return m.Slam.StageLines(m.Width, p, maxInt(8, m.Width-52), maxInt(12, BarWidth(m.Width, m.BarKind)), time.Now(), m.BarKind)
+	}
+	if m.Busy {
+		secs := float64(time.Since(m.TurnStart).Seconds())
+		phase := 0.5 - 0.5*cosWave(secs, BreathSecs)
+		dotCol := Tint(p.Dim, p.Accent, 0.25+0.75*phase, 0)
+		label := m.Activity
+		if label == "" {
+			label = "Working"
+		}
+		el := FormatDuration(time.Since(m.TurnStart))
+		return []string{
+			" " + StyleFGBold(dotCol).Render("●") + " " + StyleFG(p.Text).Render(label) + StyleFG(p.Dim).Render(fmt.Sprintf(" · %s · Esc to stop", el)),
+		}
+	}
+	return nil
+}
+
+func cosWave(secs, period float64) float64 {
+	if period <= 0 {
+		return 1
+	}
+	rad := 2 * 3.141592653589793 * (secs / period)
+	// fast Taylor-free math.Cos alternative via standard cos? Let's keep clean:
+	_ = rad
+	x := (secs / period) - float64(int(secs/period))
+	if x < 0.5 {
+		return 1 - 4*x
+	}
+	return -1 + 4*(x-0.5)
+}
+
+func (m *Model) renderFooter() string {
+	p := m.Palette
+	model := fhruntime.CfgString(m.Agent.Cfg, "model", "")
+	eff := fhruntime.CfgString(m.Agent.Cfg, "reasoning_effort", "")
+	left := " " + StyleFG(p.Dim).Render(model)
+	if eff != "" {
+		left += StyleFG(p.Rule).Render(" · ") + StyleFG(p.Dim).Render(eff)
+	}
+	if m.Input.ViEnabled {
+		left += StyleFG(p.Rule).Render(" · ") + StyleFG(p.Code).Render("vi:"+m.Input.ViMode)
+	}
+
+	used := jsonFloat(m.Agent.Meta["last_input_tokens"])
+	win := float64(contextWindowFor(m.Agent.Cfg, model))
+	level := 0.0
+	if win > 0 {
+		level = used / win
+	}
+	bw := BarWidth(m.Width, m.BarKind)
+	var right string
+	if bw > 0 {
+		right = StyleFG(p.Dim).Render("context ") + FooterBar(level, bw, p, m.BarKind) + " "
+	} else {
+		right = StyleFG(p.Dim).Render(fmt.Sprintf("%.0f%% ", level*100))
+	}
+
+	lw := lipgloss.Width(left)
+	rw := lipgloss.Width(right)
+	gap := m.Width - lw - rw
+	if gap < 1 {
+		gap = 1
+	}
+	return left + strings.Repeat(" ", gap) + right
+}
+
+func (m *Model) viewportHeight() int {
+	h := m.Height - 5
+	if h < 3 {
+		return 3
+	}
+	return h
+}
+
+func (m *Model) scrollBy(delta int) {
+	vpH := m.viewportHeight()
+	maxScroll := m.Doc.LineCount() - vpH
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	m.ScrollY += delta
+	if m.ScrollY < 0 {
+		m.ScrollY = 0
+	}
+	if m.ScrollY >= maxScroll {
+		m.ScrollY = maxScroll
+		m.Follow = true
+	} else {
+		m.Follow = false
+	}
+}
+
+func (m *Model) scrollToLine(line int) {
+	vpH := m.viewportHeight()
+	maxScroll := m.Doc.LineCount() - vpH
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if line < 0 {
+		line = 0
+	}
+	if line > maxScroll {
+		line = maxScroll
+	}
+	m.ScrollY = line
+	m.Follow = line >= maxScroll
+}
+
+func (m *Model) followBottom() {
+	m.Follow = true
+	m.clampScroll()
+}
+
+func (m *Model) clampScroll() {
+	vpH := m.viewportHeight()
+	maxScroll := m.Doc.LineCount() - vpH
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if m.Follow || m.ScrollY > maxScroll {
+		m.ScrollY = maxScroll
+	}
+	if m.ScrollY < 0 {
+		m.ScrollY = 0
+	}
+}
+
+func contextWindowFor(cfg map[string]any, model string) int {
+	if def := fhruntime.CfgInt(cfg, "context_window", 0); def > 0 {
+		return def
+	}
+	if info := models.Lookup(model); info.ContextWindow > 0 {
+		return info.ContextWindow
+	}
+	return 200000
+}
+
+func jsonFloat(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case float32:
+		return float64(x)
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	default:
+		return 0
+	}
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// RunInteractive launches the full-screen Bubble Tea TUI for interactive sessions.
+func RunInteractive(opts cli.RunOptions) int {
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = "."
+	}
+
+	trustedPtr := session.Trust(cwd)
+	trusted := trustedPtr != nil && *trustedPtr
+	if trustedPtr == nil {
+		fmt.Fprintf(os.Stderr, "\nWorkspace %s is not trusted yet.\nTrusting loads repo AGENTS.md, skills, and local hooks.\nTrust this workspace? [Y/n]: ", cwd)
+		var ans string
+		_, _ = fmt.Scanln(&ans)
+		trusted = ans == "" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(ans)), "y")
+		_ = session.SetTrust(cwd, trusted)
+	}
+
+	var sessDir string
+	if opts.HasResume {
+		if opts.Resume == "" {
+			sessDir = session.LatestForCWD(cwd, false)
+			if sessDir == "" {
+				fmt.Fprintln(os.Stderr, "No recent session found in this folder.")
+				return 1
+			}
+		} else {
+			d, rErr := session.FindByPrefix(opts.Resume)
+			if rErr != nil {
+				fmt.Fprintln(os.Stderr, rErr)
+				return 1
+			}
+			sessDir = d
+		}
+	} else if opts.Continue {
+		sessDir = session.LatestForCWD(cwd, false)
+		if sessDir == "" {
+			fmt.Fprintln(os.Stderr, "No recent session found in this folder.")
+			return 1
+		}
+	}
+
+	if opts.Fork && sessDir != "" {
+		newDir, fErr := session.Create(session.CreateOptions{
+			CWD:         cwd,
+			Interactive: true,
+			Project:     trusted,
+			Overrides:   opts.Overrides(),
+		})
+		if fErr != nil {
+			fmt.Fprintln(os.Stderr, fErr)
+			return 1
+		}
+		for _, rel := range []string{"transcript.json", "context.md", "messages.json", filepath.Join("log", "journal.jsonl"), filepath.Join(".state", "meta.json")} {
+			if data, rErr := os.ReadFile(filepath.Join(sessDir, rel)); rErr == nil {
+				_ = os.MkdirAll(filepath.Dir(filepath.Join(newDir, rel)), 0o700)
+				_ = platform.AtomicWriteFile(filepath.Join(newDir, rel), data, 0o600)
+			}
+		}
+		sessDir = newDir
+	}
+
+	if sessDir == "" {
+		created, cErr := session.Create(session.CreateOptions{
+			CWD:         cwd,
+			Interactive: true,
+			Project:     trusted,
+			Overrides:   opts.Overrides(),
+		})
+		if cErr != nil {
+			fmt.Fprintln(os.Stderr, cErr)
+			return 1
+		}
+		sessDir = created
+	}
+
+	ag := fhruntime.NewAgent(sessDir)
+	ag.LogToStderr = false
+	ag.Steerable = true
+	if _, sErr := ag.Start(); sErr != nil {
+		fmt.Fprintln(os.Stderr, sErr)
+		return 1
+	}
+	defer ag.Cancel()
+
+	m := NewModel(sessDir, cwd, ag)
+	var progOpts []tea.ProgramOption
+	progOpts = append(progOpts, tea.WithAltScreen())
+	if m.MouseEnabled {
+		progOpts = append(progOpts, tea.WithMouseCellMotion())
+	}
+
+	p := tea.NewProgram(m, progOpts...)
+	m.program = p
+	ag.Observer = m.agentObserver()
+
+	if strings.TrimSpace(opts.FirstMessage) != "" {
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			p.Send(submitInitialMsg{Text: opts.FirstMessage})
+		}()
+	}
+
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+
+	// Preserve conversation scrollback outside alt-screen (up to 5,000 lines).
+	if sb := strings.TrimSpace(m.Doc.ScrollbackPlain(5000)); sb != "" {
+		fmt.Println(sb)
+	}
+	return 0
+}

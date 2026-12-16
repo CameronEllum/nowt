@@ -1,0 +1,799 @@
+package tui
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode"
+
+	"freehand/internal/platform"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/rivo/uniseg"
+)
+
+const (
+	PasteCollapseLines = 5
+	PasteCollapseChars = 400
+	HistoryCap         = 200
+)
+
+var tokenPattern = regexp.MustCompile(`\[(Pasted text|Image) #(\d+)\]`)
+
+type PlaceholderToken struct {
+	Token string // e.g. "[Pasted text #1]" or "[Image #1]"
+	Kind  string // "paste" | "image"
+	Text  string
+	Image []byte
+	MIME  string
+	Name  string
+}
+
+type CompletionItem struct {
+	Label       string
+	Description string
+	Insert      string
+}
+
+type FileIndex struct {
+	CWD   string
+	Files []string
+}
+
+func LoadFileIndex(cwd string) *FileIndex {
+	idx := &FileIndex{CWD: cwd}
+	if cwd == "" {
+		return idx
+	}
+	cmd := exec.Command("git", "-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	cmd.Dir = cwd
+	if out, err := cmd.Output(); err == nil {
+		for _, item := range strings.Split(string(out), "\x00") {
+			if item != "" {
+				idx.Files = append(idx.Files, filepath.ToSlash(item))
+				if len(idx.Files) >= 20000 {
+					break
+				}
+			}
+		}
+		return idx
+	}
+	_ = filepath.WalkDir(cwd, func(p string, d os.DirEntry, wErr error) error {
+		if wErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if (strings.HasPrefix(name, ".") && p != cwd) || name == "node_modules" || name == "__pycache__" || name == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(cwd, p)
+		if err == nil {
+			idx.Files = append(idx.Files, filepath.ToSlash(rel))
+		}
+		if len(idx.Files) >= 20000 {
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return idx
+}
+
+// Match scores workspace paths across 5 tiers matching Freehand's @-completion:
+// 1. exact basename prefix, 2. path prefix, 3. basename contains,
+// 4. path contains, 5. ordered subsequence match.
+func (fi *FileIndex) Match(query string, limit int) []CompletionItem {
+	if fi == nil || len(fi.Files) == 0 {
+		return nil
+	}
+	if limit <= 0 {
+		limit = 12
+	}
+	q := strings.ToLower(strings.TrimPrefix(query, "./"))
+	type scored struct {
+		path  string
+		tier  int
+		extra int
+	}
+	var hits []scored
+	for _, f := range fi.Files {
+		low := strings.ToLower(f)
+		base := strings.ToLower(filepath.Base(f))
+		if q == "" {
+			hits = append(hits, scored{path: f, tier: 1, extra: len(f)})
+			continue
+		}
+		switch {
+		case strings.HasPrefix(base, q):
+			hits = append(hits, scored{path: f, tier: 1, extra: len(base)})
+		case strings.HasPrefix(low, q):
+			hits = append(hits, scored{path: f, tier: 2, extra: len(low)})
+		case strings.Contains(base, q):
+			hits = append(hits, scored{path: f, tier: 3, extra: len(base)})
+		case strings.Contains(low, q):
+			hits = append(hits, scored{path: f, tier: 4, extra: len(low)})
+		case subseqMatch(low, q):
+			hits = append(hits, scored{path: f, tier: 5, extra: len(low)})
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].tier != hits[j].tier {
+			return hits[i].tier < hits[j].tier
+		}
+		if hits[i].extra != hits[j].extra {
+			return hits[i].extra < hits[j].extra
+		}
+		return hits[i].path < hits[j].path
+	})
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	out := make([]CompletionItem, len(hits))
+	for i, h := range hits {
+		out[i] = CompletionItem{
+			Label:  h.path,
+			Insert: "@" + h.path + " ",
+		}
+	}
+	return out
+}
+
+func subseqMatch(hay, needle string) bool {
+	if needle == "" {
+		return true
+	}
+	ni := 0
+	nr := []rune(needle)
+	for _, r := range hay {
+		if r == nr[ni] {
+			ni++
+			if ni == len(nr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ProjectHistory persists recent non-secret input lines per workspace under FreehandHome.
+type ProjectHistory struct {
+	Path    string
+	Entries []string
+	Cursor  int
+	Draft   string
+}
+
+func LoadProjectHistory(cwd string) *ProjectHistory {
+	key := "global"
+	if cwd != "" {
+		abs, err := filepath.Abs(cwd)
+		if err == nil {
+			cwd = abs
+		}
+		key = strings.ReplaceAll(strings.ReplaceAll(cwd, ":", "_"), string(filepath.Separator), "_")
+		if len(key) > 80 {
+			key = key[len(key)-80:]
+		}
+	}
+	p := filepath.Join(platform.FreehandHome(), "history", key+".json")
+	h := &ProjectHistory{Path: p}
+	if raw, err := os.ReadFile(p); err == nil {
+		var list []string
+		if json.Unmarshal(raw, &list) == nil {
+			h.Entries = list
+		}
+	}
+	h.Cursor = len(h.Entries)
+	return h
+}
+
+func (h *ProjectHistory) Push(entry string) {
+	entry = strings.TrimSpace(entry)
+	if entry == "" {
+		return
+	}
+	if len(h.Entries) > 0 && h.Entries[len(h.Entries)-1] == entry {
+		h.Cursor = len(h.Entries)
+		return
+	}
+	h.Entries = append(h.Entries, entry)
+	if len(h.Entries) > HistoryCap {
+		h.Entries = h.Entries[len(h.Entries)-HistoryCap:]
+	}
+	h.Cursor = len(h.Entries)
+	_ = os.MkdirAll(filepath.Dir(h.Path), 0o700)
+	b, _ := json.Marshal(h.Entries)
+	_ = platform.AtomicWriteFile(h.Path, b, 0o600)
+}
+
+func (h *ProjectHistory) Prev(current string) (string, bool) {
+	if len(h.Entries) == 0 || h.Cursor <= 0 {
+		return "", false
+	}
+	if h.Cursor == len(h.Entries) {
+		h.Draft = current
+	}
+	h.Cursor--
+	return h.Entries[h.Cursor], true
+}
+
+func (h *ProjectHistory) Next() (string, bool) {
+	if h.Cursor >= len(h.Entries) {
+		return "", false
+	}
+	h.Cursor++
+	if h.Cursor == len(h.Entries) {
+		return h.Draft, true
+	}
+	return h.Entries[h.Cursor], true
+}
+
+func (h *ProjectHistory) ResetCursor() {
+	h.Cursor = len(h.Entries)
+	h.Draft = ""
+}
+
+// InputModel is the TUI prompt composer supporting atomic paste/image tokens,
+// !/!! shell-escape styling, @ fuzzy file completion, / completion, Vi/Emacs modes,
+// and Ctrl-R history search.
+type InputModel struct {
+	Runes       []rune
+	Pos         int
+	Tokens      map[string]PlaceholderToken
+	NextPasteID int
+	NextImageID int
+	ViEnabled   bool
+	ViMode      string // "insert" | "normal"
+	ShellMode   bool
+	History     *ProjectHistory
+
+	// Popups (completion or Ctrl-R history search)
+	Completions  []CompletionItem
+	CompIdx      int
+	CompKind     string // "" | "slash" | "file"
+	CompStartPos int    // rune index where @ or / token begins
+
+	HistSearchActive bool
+	HistSearchQuery  string
+	HistSearchHits   []string
+	HistSearchIdx    int
+}
+
+func NewInputModel(cwd string, vi bool) *InputModel {
+	mode := "insert"
+	return &InputModel{
+		Tokens:      map[string]PlaceholderToken{},
+		NextPasteID: 1,
+		NextImageID: 1,
+		ViEnabled:   vi,
+		ViMode:      mode,
+		History:     LoadProjectHistory(cwd),
+	}
+}
+
+func (m *InputModel) Value() string {
+	return string(m.Runes)
+}
+
+func (m *InputModel) SetValue(s string) {
+	m.Runes = []rune(s)
+	m.Pos = len(m.Runes)
+	m.Completions = nil
+	m.CompKind = ""
+}
+
+func (m *InputModel) Clear() {
+	m.Runes = nil
+	m.Pos = 0
+	m.Tokens = map[string]PlaceholderToken{}
+	m.Completions = nil
+	m.CompKind = ""
+	m.ViMode = "insert"
+	if m.History != nil {
+		m.History.ResetCursor()
+	}
+}
+
+func (m *InputModel) IsShellInput() bool {
+	s := strings.TrimLeftFunc(m.Value(), unicode.IsSpace)
+	return strings.HasPrefix(s, "!")
+}
+
+// InsertText inserts typed or pasted text, collapsing large multi-line/long pastes
+// into atomic [Pasted text #N] tokens matching Freehand behavior.
+func (m *InputModel) InsertText(s string, fromPaste bool) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	if fromPaste {
+		lines := strings.Count(s, "\n") + 1
+		if lines > PasteCollapseLines || len([]rune(s)) > PasteCollapseChars {
+			tok := fmt.Sprintf("[Pasted text #%d]", m.NextPasteID)
+			m.NextPasteID++
+			m.Tokens[tok] = PlaceholderToken{
+				Token: tok,
+				Kind:  "paste",
+				Text:  s,
+			}
+			m.insertRunes([]rune(tok))
+			return tok
+		}
+	}
+	m.insertRunes([]rune(s))
+	return ""
+}
+
+func (m *InputModel) AddImage(data []byte, mime, name string) string {
+	tok := fmt.Sprintf("[Image #%d]", m.NextImageID)
+	m.NextImageID++
+	if name == "" {
+		name = fmt.Sprintf("clipboard-%d", m.NextImageID-1)
+	}
+	m.Tokens[tok] = PlaceholderToken{
+		Token: tok,
+		Kind:  "image",
+		Image: data,
+		MIME:  mime,
+		Name:  name,
+	}
+	m.insertRunes([]rune(tok + " "))
+	return tok
+}
+
+func (m *InputModel) insertRunes(ins []rune) {
+	// Never insert inside the middle of a token: snap out first.
+	m.snapOutOfToken(true)
+	next := make([]rune, 0, len(m.Runes)+len(ins))
+	next = append(next, m.Runes[:m.Pos]...)
+	next = append(next, ins...)
+	next = append(next, m.Runes[m.Pos:]...)
+	m.Runes = next
+	m.Pos += len(ins)
+}
+
+func (m *InputModel) tokenBounds() [][2]int {
+	s := string(m.Runes)
+	locs := tokenPattern.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return nil
+	}
+	var out [][2]int
+	byteToRune := map[int]int{0: 0}
+	rIdx := 0
+	for bIdx := range s {
+		byteToRune[bIdx] = rIdx
+		rIdx++
+	}
+	byteToRune[len(s)] = rIdx
+	for _, loc := range locs {
+		tok := s[loc[0]:loc[1]]
+		if _, exists := m.Tokens[tok]; !exists {
+			continue
+		}
+		out = append(out, [2]int{byteToRune[loc[0]], byteToRune[loc[1]]})
+	}
+	return out
+}
+
+func (m *InputModel) snapOutOfToken(forward bool) {
+	for _, b := range m.tokenBounds() {
+		if m.Pos > b[0] && m.Pos < b[1] {
+			if forward {
+				m.Pos = b[1]
+			} else {
+				m.Pos = b[0]
+			}
+			return
+		}
+	}
+}
+
+func (m *InputModel) MoveLeft() {
+	if m.Pos <= 0 {
+		return
+	}
+	for _, b := range m.tokenBounds() {
+		if m.Pos == b[1] || (m.Pos > b[0] && m.Pos < b[1]) {
+			m.Pos = b[0]
+			return
+		}
+	}
+	m.Pos--
+}
+
+func (m *InputModel) MoveRight() {
+	if m.Pos >= len(m.Runes) {
+		return
+	}
+	for _, b := range m.tokenBounds() {
+		if m.Pos == b[0] || (m.Pos > b[0] && m.Pos < b[1]) {
+			m.Pos = b[1]
+			return
+		}
+	}
+	m.Pos++
+}
+
+func (m *InputModel) Home() {
+	for i := m.Pos - 1; i >= 0; i-- {
+		if m.Runes[i] == '\n' {
+			m.Pos = i + 1
+			return
+		}
+	}
+	m.Pos = 0
+}
+
+func (m *InputModel) End() {
+	for i := m.Pos; i < len(m.Runes); i++ {
+		if m.Runes[i] == '\n' {
+			m.Pos = i
+			return
+		}
+	}
+	m.Pos = len(m.Runes)
+}
+
+func (m *InputModel) MoveWordLeft() {
+	for m.Pos > 0 && unicode.IsSpace(m.Runes[m.Pos-1]) {
+		m.MoveLeft()
+	}
+	for m.Pos > 0 && !unicode.IsSpace(m.Runes[m.Pos-1]) {
+		m.MoveLeft()
+	}
+}
+
+func (m *InputModel) MoveWordRight() {
+	for m.Pos < len(m.Runes) && !unicode.IsSpace(m.Runes[m.Pos]) {
+		m.MoveRight()
+	}
+	for m.Pos < len(m.Runes) && unicode.IsSpace(m.Runes[m.Pos]) {
+		m.MoveRight()
+	}
+}
+
+func (m *InputModel) KillToStart() {
+	start := 0
+	for i := m.Pos - 1; i >= 0; i-- {
+		if m.Runes[i] == '\n' {
+			start = i + 1
+			break
+		}
+	}
+	m.Runes = append(m.Runes[:start], m.Runes[m.Pos:]...)
+	m.Pos = start
+}
+
+func (m *InputModel) KillToEnd() {
+	end := len(m.Runes)
+	for i := m.Pos; i < len(m.Runes); i++ {
+		if m.Runes[i] == '\n' {
+			end = i
+			break
+		}
+	}
+	m.Runes = append(m.Runes[:m.Pos], m.Runes[end:]...)
+}
+
+func (m *InputModel) BackspaceWord() {
+	if m.Pos <= 0 {
+		return
+	}
+	end := m.Pos
+	m.MoveWordLeft()
+	m.Runes = append(m.Runes[:m.Pos], m.Runes[end:]...)
+}
+
+// Backspace deletes atomically when the cursor sits at or inside a placeholder token.
+func (m *InputModel) Backspace() {
+	if m.Pos <= 0 {
+		return
+	}
+	for _, b := range m.tokenBounds() {
+		if m.Pos == b[1] || (m.Pos > b[0] && m.Pos <= b[1]) {
+			tok := string(m.Runes[b[0]:b[1]])
+			delete(m.Tokens, tok)
+			m.Runes = append(m.Runes[:b[0]], m.Runes[b[1]:]...)
+			m.Pos = b[0]
+			return
+		}
+	}
+	m.Runes = append(m.Runes[:m.Pos-1], m.Runes[m.Pos:]...)
+	m.Pos--
+}
+
+// DeleteForward deletes atomically when the cursor sits before a placeholder token.
+func (m *InputModel) DeleteForward() {
+	if m.Pos >= len(m.Runes) {
+		return
+	}
+	for _, b := range m.tokenBounds() {
+		if m.Pos == b[0] || (m.Pos >= b[0] && m.Pos < b[1]) {
+			tok := string(m.Runes[b[0]:b[1]])
+			delete(m.Tokens, tok)
+			m.Runes = append(m.Runes[:b[0]], m.Runes[b[1]:]...)
+			m.Pos = b[0]
+			return
+		}
+	}
+	m.Runes = append(m.Runes[:m.Pos], m.Runes[m.Pos+1:]...)
+}
+
+// Expand converts composer text + atomic tokens into final text & image attachments.
+func (m *InputModel) Expand() (string, []PlaceholderToken) {
+	raw := m.Value()
+	var imgs []PlaceholderToken
+	usedPastes := map[string]string{}
+	for tok, info := range m.Tokens {
+		if info.Kind == "image" {
+			if strings.Contains(raw, tok) {
+				imgs = append(imgs, info)
+			}
+		} else if info.Kind == "paste" {
+			usedPastes[tok] = info.Text
+		}
+	}
+	out := tokenPattern.ReplaceAllStringFunc(raw, func(match string) string {
+		if replacement, ok := usedPastes[match]; ok {
+			return replacement
+		}
+		if info, ok := m.Tokens[match]; ok && info.Kind == "image" {
+			return ""
+		}
+		return match
+	})
+	return strings.TrimSpace(out), imgs
+}
+
+// RefreshCompletions updates @-file or /-command completion popup for the current cursor.
+func (m *InputModel) RefreshCompletions(files *FileIndex, slash []CompletionItem) {
+	if m.HistSearchActive {
+		m.Completions = nil
+		m.CompKind = ""
+		return
+	}
+	before := string(m.Runes[:m.Pos])
+	// Check leading slash command (no newline/space yet).
+	if strings.HasPrefix(before, "/") && !strings.ContainsAny(before, " \t\n") {
+		q := strings.ToLower(strings.TrimPrefix(before, "/"))
+		var hits []CompletionItem
+		for _, c := range slash {
+			name := strings.TrimPrefix(strings.ToLower(c.Label), "/")
+			if q == "" || strings.HasPrefix(name, q) || strings.Contains(name, q) {
+				hits = append(hits, c)
+			}
+		}
+		m.Completions = hits
+		m.CompKind = "slash"
+		m.CompStartPos = 0
+		if m.CompIdx >= len(m.Completions) {
+			m.CompIdx = 0
+		}
+		return
+	}
+	// Check @mention token ending at Pos.
+	atIdx := -1
+	for i := m.Pos - 1; i >= 0; i-- {
+		r := m.Runes[i]
+		if r == '@' {
+			if i == 0 || unicode.IsSpace(m.Runes[i-1]) {
+				atIdx = i
+			}
+			break
+		}
+		if unicode.IsSpace(r) {
+			break
+		}
+	}
+	if atIdx >= 0 && files != nil {
+		q := string(m.Runes[atIdx+1 : m.Pos])
+		m.Completions = files.Match(q, 10)
+		m.CompKind = "file"
+		m.CompStartPos = atIdx
+		if m.CompIdx >= len(m.Completions) {
+			m.CompIdx = 0
+		}
+		return
+	}
+	m.Completions = nil
+	m.CompKind = ""
+	m.CompIdx = 0
+}
+
+func (m *InputModel) AcceptCompletion() bool {
+	if len(m.Completions) == 0 || m.CompIdx < 0 || m.CompIdx >= len(m.Completions) {
+		return false
+	}
+	item := m.Completions[m.CompIdx]
+	ins := []rune(item.Insert)
+	if item.Insert == "" {
+		ins = []rune(item.Label + " ")
+	}
+	next := make([]rune, 0, len(m.Runes)+len(ins))
+	next = append(next, m.Runes[:m.CompStartPos]...)
+	next = append(next, ins...)
+	next = append(next, m.Runes[m.Pos:]...)
+	m.Runes = next
+	m.Pos = m.CompStartPos + len(ins)
+	m.Completions = nil
+	m.CompKind = ""
+	m.CompIdx = 0
+	return true
+}
+
+func (m *InputModel) UpdateHistorySearch() {
+	if m.History == nil {
+		return
+	}
+	q := strings.ToLower(m.HistSearchQuery)
+	var hits []string
+	seen := map[string]bool{}
+	for i := len(m.History.Entries) - 1; i >= 0; i-- {
+		e := m.History.Entries[i]
+		if seen[e] {
+			continue
+		}
+		if q == "" || strings.Contains(strings.ToLower(e), q) {
+			seen[e] = true
+			hits = append(hits, e)
+		}
+	}
+	m.HistSearchHits = hits
+	if m.HistSearchIdx >= len(hits) {
+		m.HistSearchIdx = 0
+	}
+}
+
+// RenderLines renders the composer prompt, cursor, shell border if !/!!, and any popup.
+func (m *InputModel) RenderLines(width int, p Palette, placeholder string, focused bool) []string {
+	if width < 20 {
+		width = 20
+	}
+	isShell := m.IsShellInput()
+	ruleCol := p.Rule
+	promptCol := p.Accent
+	promptGlyph := "❯ "
+	if isShell {
+		ruleCol = p.Shell
+		promptCol = p.Shell
+		promptGlyph = "! "
+	}
+	if m.ViEnabled && m.ViMode == "normal" {
+		promptGlyph = ": "
+	}
+
+	rule := StyleFG(ruleCol).Render(strings.Repeat("─", width))
+	cursorStyle := lipgloss.NewStyle().Reverse(true)
+
+	var body []string
+	if m.HistSearchActive {
+		hit := ""
+		if m.HistSearchIdx >= 0 && m.HistSearchIdx < len(m.HistSearchHits) {
+			hit = m.HistSearchHits[m.HistSearchIdx]
+		}
+		line := StyleFGBold(p.Accent).Render("(reverse-i-search) `"+m.HistSearchQuery+"`: ") + StyleFG(p.Text).Render(hit)
+		body = append(body, " "+line)
+	} else if len(m.Runes) == 0 {
+		lead := StyleFGBold(promptCol).Render(promptGlyph)
+		if focused {
+			lead += cursorStyle.Render(" ") + StyleFG(p.Dim).Render(placeholder)
+		} else {
+			lead += StyleFG(p.Dim).Render(placeholder)
+		}
+		body = append(body, " "+lead)
+	} else {
+		// Split runes into display lines with cursor highlight and token styling.
+		contentW := width - 4
+		if contentW < 10 {
+			contentW = 10
+		}
+		rawLines := strings.Split(string(m.Runes), "\n")
+		runeOffset := 0
+		for li, raw := range rawLines {
+			prefix := "   "
+			if li == 0 {
+				prefix = " " + StyleFGBold(promptCol).Render(promptGlyph)
+			}
+			lineRunes := []rune(raw)
+			wrapped := wrapComposerLine(lineRunes, runeOffset, m.Pos, contentW, focused, p, m.Tokens, cursorStyle)
+			for wi, wl := range wrapped {
+				if wi == 0 {
+					body = append(body, prefix+wl)
+				} else {
+					body = append(body, "   "+wl)
+				}
+			}
+			runeOffset += len(lineRunes) + 1
+		}
+	}
+
+	var out []string
+	out = append(out, rule)
+	out = append(out, body...)
+	out = append(out, rule)
+
+	if len(m.Completions) > 0 {
+		maxShow := 8
+		if len(m.Completions) < maxShow {
+			maxShow = len(m.Completions)
+		}
+		start := 0
+		if m.CompIdx >= maxShow {
+			start = m.CompIdx - maxShow + 1
+		}
+		end := start + maxShow
+		if end > len(m.Completions) {
+			end = len(m.Completions)
+		}
+		for i := start; i < end; i++ {
+			c := m.Completions[i]
+			mark := "  "
+			lbl := StyleFG(p.Text).Render(c.Label)
+			if i == m.CompIdx {
+				mark = StyleFGBold(p.Accent).Render("▸ ")
+				lbl = StyleFGBold(p.Accent).Render(c.Label)
+			}
+			desc := ""
+			if c.Description != "" {
+				desc = "  " + StyleFG(p.Dim).Render(truncateLabel(c.Description, width-30))
+			}
+			out = append(out, "  "+mark+lbl+desc)
+		}
+	}
+	return out
+}
+
+func wrapComposerLine(runes []rune, lineStartPos, cursorPos, contentW int, focused bool, p Palette, tokens map[string]PlaceholderToken, cursorStyle lipgloss.Style) []string {
+	if len(runes) == 0 {
+		if focused && cursorPos == lineStartPos {
+			return []string{cursorStyle.Render(" ")}
+		}
+		return []string{""}
+	}
+	tokenMask := make([]bool, len(runes))
+	lineStr := string(runes)
+	for _, loc := range tokenPattern.FindAllStringIndex(lineStr, -1) {
+		tok := lineStr[loc[0]:loc[1]]
+		if _, ok := tokens[tok]; !ok {
+			continue
+		}
+		rStart := len([]rune(lineStr[:loc[0]]))
+		rEnd := len([]rune(lineStr[:loc[1]]))
+		for ri := rStart; ri < rEnd && ri < len(tokenMask); ri++ {
+			tokenMask[ri] = true
+		}
+	}
+
+	var rows []string
+	var cur strings.Builder
+	curW := 0
+	for i, r := range runes {
+		s := string(r)
+		w := uniseg.StringWidth(s)
+		if curW+w > contentW && curW > 0 {
+			rows = append(rows, cur.String())
+			cur.Reset()
+			curW = 0
+		}
+		isCur := focused && (lineStartPos+i == cursorPos)
+		switch {
+		case isCur:
+			cur.WriteString(cursorStyle.Render(s))
+		case tokenMask[i]:
+			cur.WriteString(StyleFGBold(p.Code).Render(s))
+		default:
+			cur.WriteString(StyleFG(p.Text).Render(s))
+		}
+		curW += w
+	}
+	if focused && cursorPos == lineStartPos+len(runes) {
+		cur.WriteString(cursorStyle.Render(" "))
+	}
+	rows = append(rows, cur.String())
+	return rows
+}

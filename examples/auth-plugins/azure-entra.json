@@ -1,0 +1,14 @@
+{
+  "name": "azure-entra",
+  "label": "Microsoft Entra ID (Azure OpenAI)",
+  "description": "OAuth2 PKCE login for Azure OpenAI / Microsoft Foundry gateways",
+  "flow": "pkce",
+  "providers": ["openai-responses", "openai-chat", "anthropic"],
+  "authorize_url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+  "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+  "client_id": "04b07795-8ddb-461a-bbee-02f9e1bf7b46",
+  "scopes": ["https://cognitiveservices.azure.com/.default", "offline_access", "openid", "profile"],
+  "callback_path": "/auth/callback",
+  "header_name": "Authorization",
+  "header_prefix": "Bearer "
+}
