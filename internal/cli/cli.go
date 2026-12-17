@@ -55,6 +55,7 @@ type RunOptions struct {
 var subcommands = map[string]bool{
 	"login": true, "logout": true, "status": true, "auth": true,
 	"models": true, "sessions": true, "trace": true, "skills": true,
+	"config": true,
 	"mcp": true, "acp": true, "web": true, "stats": true,
 	"doctor": true, "gc": true, "update": true, "check": true,
 }
@@ -82,8 +83,8 @@ func Main(args []string) int {
 		return 0
 	}
 
-	// Config validation before dispatch (skipped for `web` so API recovery endpoints remain reachable).
-	if subcmd != "web" {
+	// Config validation before dispatch (skipped for `web` and `config` so recovery/inspection remains reachable).
+	if subcmd != "web" && subcmd != "config" {
 		if _, err := session.ReadSettings(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 2
@@ -249,6 +250,8 @@ func dispatchSubcommand(cmd string, args []string, top RunOptions) int {
 		return cmdLogout(args)
 	case "status":
 		return cmdStatus()
+	case "config":
+		return cmdConfig(args)
 	case "auth":
 		return cmdAuth(args)
 	case "models":
@@ -304,6 +307,7 @@ Commands:
   login [service|plugin]   Sign in with ChatGPT, an OAuth plugin, or save an API key
   logout [service|plugin]  Sign out and remove saved credentials
   status                   Show active OAuth logins and configured API keys
+  config [path|edit]       Show global config path & YAML, or open in $EDITOR
   auth plugins             List built-in, declarative JSON, and executable OAuth plugins
   models [--sync]          List available models or sync models.dev catalog
   sessions [list|export|rm] Manage saved sessions
@@ -1062,5 +1066,94 @@ func cmdUpdate() int {
 		}
 	}
 	fmt.Println("Update by rebuilding or fetching the latest release binary from github.com/microsoft/Nowt.")
+	return 0
+}
+
+func resolveActiveConfigPath() string {
+	p := session.SettingsPath()
+	if _, err := os.Stat(p); err == nil {
+		return p
+	}
+	lp := session.LegacySettingsPath()
+	if _, err := os.Stat(lp); err == nil {
+		return lp
+	}
+	return p
+}
+
+func cmdConfig(args []string) int {
+	sub := ""
+	if len(args) > 0 {
+		sub = strings.ToLower(strings.TrimSpace(args[0]))
+	}
+	switch sub {
+	case "", "show", "path":
+		return writeConfigOutput(os.Stdout, sub)
+	case "edit", "open":
+		p := resolveActiveConfigPath()
+		if _, err := os.Stat(p); os.IsNotExist(err) {
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			b, err := fhruntime.MarshalYAML2(fhruntime.DefaultConfig())
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			if err := platform.AtomicWriteFile(p, b, 0o600); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+		}
+		argv := platform.ResolveTerminalEditor(p, false)
+		if len(argv) == 0 {
+			fmt.Fprintln(os.Stderr, "No terminal editor available. Config path:", p)
+			return 1
+		}
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Stdin = os.Stdin
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		return 0
+	case "-h", "--help", "help":
+		fmt.Println("Usage: nowt config [path|edit]")
+		return 0
+	default:
+		fmt.Fprintf(os.Stderr, "unknown config subcommand %q\nUsage: nowt config [path|edit]\n", sub)
+		return 2
+	}
+}
+
+func writeConfigOutput(w io.Writer, mode string) int {
+	p := resolveActiveConfigPath()
+	if mode == "path" {
+		_, _ = fmt.Fprintln(w, p)
+		return 0
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			_, _ = fmt.Fprintf(w, "# %s (not created yet — using defaults)\n", p)
+			b, merr := fhruntime.MarshalYAML2(fhruntime.DefaultConfig())
+			if merr != nil {
+				fmt.Fprintln(os.Stderr, merr)
+				return 1
+			}
+			_, _ = w.Write(b)
+			return 0
+		}
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	_, _ = fmt.Fprintf(w, "# %s\n", p)
+	_, _ = w.Write(raw)
+	if len(raw) == 0 || raw[len(raw)-1] != '\n' {
+		_, _ = fmt.Fprintln(w)
+	}
 	return 0
 }

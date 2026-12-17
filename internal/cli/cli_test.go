@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -139,5 +140,38 @@ func TestPrintSession(t *testing.T) {
 	PrintSession(&buf, "  ")
 	if buf.Len() != 0 {
 		t.Fatalf("PrintSession with an empty dir should print nothing, got %q", buf.String())
+	}
+}
+
+func TestCmdConfigPathAndShow(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("NOWT_HOME", home)
+
+	var buf bytes.Buffer
+	if rc := writeConfigOutput(&buf, "path"); rc != 0 {
+		t.Fatalf("writeConfigOutput(path) returned %d", rc)
+	}
+	wantPath := filepath.Join(home, "config.yaml")
+	if strings.TrimSpace(buf.String()) != wantPath {
+		t.Fatalf("config path = %q, want %q", strings.TrimSpace(buf.String()), wantPath)
+	}
+
+	// Before file exists, show prints path comment + default YAML.
+	buf.Reset()
+	if rc := writeConfigOutput(&buf, ""); rc != 0 {
+		t.Fatalf("writeConfigOutput(default) returned %d", rc)
+	}
+	if !strings.Contains(buf.String(), wantPath) || !strings.Contains(buf.String(), "max_line_width:") {
+		t.Fatalf("unexpected default config output:\n%s", buf.String())
+	}
+
+	// When config.yaml exists, show prints its path and contents.
+	_ = os.WriteFile(wantPath, []byte("max_line_width: 100\nnotify_sound: true\n"), 0o600)
+	buf.Reset()
+	if rc := writeConfigOutput(&buf, ""); rc != 0 {
+		t.Fatalf("writeConfigOutput(file) returned %d", rc)
+	}
+	if !strings.Contains(buf.String(), "# "+wantPath) || !strings.Contains(buf.String(), "max_line_width: 100") {
+		t.Fatalf("unexpected file config output:\n%s", buf.String())
 	}
 }

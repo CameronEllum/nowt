@@ -511,15 +511,21 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 
 	switch b.Kind {
 	case BlockHeader:
-		out := []string{""}
+		textMax := maxInt(12, contentW-7)
+		badgeTop := StyleFG(p.Code).Render("╭───╮")
+		badgeMid := StyleFG(p.Code).Render("│ ") + StyleFGBold(p.Accent).Render("╱") + StyleFG(p.Code).Render(" │")
+		badgeBot := StyleFG(p.Code).Render("╰───╯")
+
+		row1 := replyPad + badgeTop
 		if b.Text != "" {
-			out = append(out, replyPad+StyleFGBold(p.Text).Render(truncateLabel(b.Text, contentW)))
+			row1 += "  " + StyleFGBold(p.Text).Render(truncateLabel(b.Text, textMax))
 		}
+		row2 := replyPad + badgeMid
 		if b.Secondary != "" {
-			out = append(out, replyPad+StyleFG(p.Dim).Render(truncateLabel(b.Secondary, contentW)))
+			row2 += "  " + StyleFG(p.Dim).Render(truncateLabel(b.Secondary, textMax))
 		}
-		out = append(out, "")
-		b.Styled = out
+		row3 := replyPad + badgeBot
+		b.Styled = []string{"", row1, row2, row3, ""}
 
 	case BlockBanner:
 		rows := Banner(p, b.Text, b.OldLines, b.OK)

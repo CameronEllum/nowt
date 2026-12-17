@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -679,6 +680,7 @@ func TestMaxLineWidthConfigAndSlashCommand(t *testing.T) {
 	t.Setenv("NOWT_HOME", t.TempDir())
 	ag := fhruntime.NewAgent(t.TempDir())
 	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	defer m.releaseTUILock()
 	if m.MaxLineWidth != 120 {
 		t.Fatalf("expected default MaxLineWidth 120, got %d", m.MaxLineWidth)
 	}
@@ -789,6 +791,7 @@ func TestUIImprovementsPalettesPaletteModalActivityAndClickExpand(t *testing.T) 
 	// 3. Activity retry countdown, detached scroll pill, and quiet transcript_edit.
 	ag := fhruntime.NewAgent(t.TempDir())
 	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	defer m.releaseTUILock()
 	m.Width, m.Height = 100, 30
 	m.Busy = true
 	m.TurnStart = time.Now().Add(-5 * time.Second)
@@ -950,6 +953,7 @@ func TestBusySteerAndQueueModes(t *testing.T) {
 
 	ag := fhruntime.NewAgent(t.TempDir())
 	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	defer m.releaseTUILock()
 	m.Width, m.Height = 120, 30
 	if m.BusyMode != "queue" {
 		t.Fatalf("expected default BusyMode=queue, got %q", m.BusyMode)
@@ -1123,5 +1127,38 @@ func TestPlanModeToggleCommandsAndHerdrOSC7501(t *testing.T) {
 	m.Update(turnDoneMsg{Status: "interrupted"})
 	if st := m.View().ProgramStatus; st == nil || st.State != tea.ProgramStateIdle {
 		t.Fatalf("expected ProgramStateIdle after interrupt, got %+v", st)
+	}
+}
+
+func TestConfigSlashCommand(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("NOWT_HOME", home)
+	_ = os.MkdirAll(home, 0o700)
+	globalCfg := filepath.Join(home, "config.yaml")
+	_ = os.WriteFile(globalCfg, []byte("max_line_width: 110\n"), 0o600)
+
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.SetCfg("plan_mode", true)
+	if err := ag.SaveConfig(); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+
+	m := NewModel(ag.Root, t.TempDir(), ag)
+	m.Width, m.Height = 140, 30
+	m.syncDocWidths(true)
+	if !strings.Contains(m.Doc.PlainText(), "╭───╮") || !strings.Contains(m.Doc.PlainText(), "│ ╱ │") {
+		t.Fatalf("expected Null Badge welcome header, got:\n%s", m.Doc.PlainText())
+	}
+
+	m.handleSlashCommand("/config path")
+	plain := m.Doc.PlainText()
+	if !strings.Contains(plain, globalCfg) || !strings.Contains(plain, ag.ConfigPath()) {
+		t.Fatalf("expected /config path notice to include global & session paths, got:\n%s", plain)
+	}
+
+	m.handleSlashCommand("/config")
+	plain = m.Doc.PlainText()
+	if !strings.Contains(plain, "max_line_width: 110") || !strings.Contains(plain, "plan_mode: true") {
+		t.Fatalf("expected /config to render global & session YAML, got:\n%s", plain)
 	}
 }

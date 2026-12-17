@@ -46,6 +46,7 @@ var BuiltinSlashCommands = []SlashCommandSpec{
 	{Name: "resume", Description: "Switch to another session (p pin, a archive, d delete)", BusyOK: false},
 	{Name: "rename", Description: "Set or clear session title", BusyOK: false},
 	{Name: "status", Description: "Show model, provider, auth, MCP, and context status", BusyOK: true},
+	{Name: "config", Description: "Show config paths & YAML (or /config edit | path)", BusyOK: true},
 	{Name: "model", Description: "Switch model (or fetch live catalog)", BusyOK: false},
 	{Name: "effort", Description: "Set reasoning effort (low/medium/high/xhigh/max)", BusyOK: false},
 	{Name: "usage", Description: "Show session + 7-day token/cost usage & limits", BusyOK: true},
@@ -546,6 +547,67 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 	case "status":
 		m.showStatus()
 		return nil
+
+	case "config":
+		arg := strings.ToLower(strings.TrimSpace(args))
+		globalPath := session.SettingsPath()
+		if _, err := os.Stat(globalPath); os.IsNotExist(err) {
+			if lp := session.LegacySettingsPath(); lp != "" {
+				if _, lerr := os.Stat(lp); lerr == nil {
+					globalPath = lp
+				}
+			}
+		}
+		sessPath := m.Agent.ConfigPath()
+		switch arg {
+		case "path":
+			m.Doc.AppendNotice(fmt.Sprintf("Global config: %s\nSession config: %s", globalPath, sessPath), true)
+			m.followBottom()
+			return nil
+		case "edit", "open":
+			if _, err := os.Stat(globalPath); os.IsNotExist(err) {
+				_ = os.MkdirAll(filepath.Dir(globalPath), 0o700)
+				if b, merr := fhruntime.MarshalYAML2(fhruntime.DefaultConfig()); merr == nil {
+					_ = platform.AtomicWriteFile(globalPath, b, 0o600)
+				}
+			}
+			argv := platform.ResolveTerminalEditor(globalPath, false)
+			if len(argv) == 0 {
+				m.Doc.AppendNotice("Global config: "+globalPath, true)
+				m.followBottom()
+				return nil
+			}
+			cmd := exec.Command(argv[0], argv[1:]...)
+			return tea.ExecProcess(cmd, func(err error) tea.Msg {
+				return editorDoneMsg{Err: err, Label: filepath.Base(globalPath)}
+			})
+		case "", "show":
+			var b strings.Builder
+			fmt.Fprintf(&b, "### Config\n\n- Global: `%s`\n- Session: `%s`\n\n", globalPath, sessPath)
+			if raw, err := os.ReadFile(globalPath); err == nil {
+				b.WriteString("**Global**\n```yaml\n" + strings.TrimRight(string(raw), "\r\n") + "\n```\n\n")
+			} else if os.IsNotExist(err) {
+				if defBytes, merr := fhruntime.MarshalYAML2(fhruntime.DefaultConfig()); merr == nil {
+					b.WriteString("**Global** *(not created yet — using defaults)*\n```yaml\n" + strings.TrimRight(string(defBytes), "\r\n") + "\n```\n\n")
+				}
+			} else {
+				fmt.Fprintf(&b, "**Global**: error reading file (%v)\n\n", err)
+			}
+			if raw, err := os.ReadFile(sessPath); err == nil {
+				b.WriteString("**Session**\n```yaml\n" + strings.TrimRight(string(raw), "\r\n") + "\n```")
+			} else if os.IsNotExist(err) {
+				b.WriteString("**Session**: *(not created yet)*")
+			} else {
+				fmt.Fprintf(&b, "**Session**: error reading file (%v)", err)
+			}
+			m.Doc.AppendReply(b.String())
+			m.followBottom()
+			return nil
+		default:
+			m.Doc.AppendNotice("Usage: /config [path|edit]", false)
+			m.followBottom()
+			return nil
+		}
 
 	case "skills":
 		m.slashCompsValid = false
