@@ -61,14 +61,21 @@ type LogBlock struct {
 	Styled     []string
 }
 
+const (
+	CommandsSummary  = 0
+	CommandsExpanded = 1
+	CommandsHidden   = 2
+)
+
 // LogDocument stores structured conversation blocks, caches rendered ANSI lines at the
-// active width, supports command folding (Ctrl-O), retry DropFrom, Alt+Up/Down user jumps,
+// active width, supports 3-level command folding (Ctrl-O), retry DropFrom, Alt+Up/Down user jumps,
 // Ctrl-F search highlights, and 5,000-line plain scrollback export.
 type LogDocument struct {
 	Blocks          []*LogBlock
 	Width           int
 	Palette         Palette
 	ExpandAll       bool
+	CommandLevel    int
 	SearchQuery     string
 	MathMode        string
 	MathRendererCmd string
@@ -271,15 +278,38 @@ func (d *LogDocument) LastBlockID() int {
 	return d.Blocks[len(d.Blocks)-1].ID
 }
 
-func (d *LogDocument) ToggleExpandAll() bool {
-	d.ExpandAll = !d.ExpandAll
+// CycleCommandLevel cycles Ctrl-O command visibility: summary (0) -> expanded (1) -> hidden (2) -> summary (0).
+func (d *LogDocument) CycleCommandLevel() int {
+	d.CommandLevel = (d.CommandLevel + 1) % 3
+	d.ExpandAll = d.CommandLevel == CommandsExpanded
 	for _, b := range d.Blocks {
 		if b.Kind == BlockCommandGroup || b.Kind == BlockToolResult {
 			d.renderBlock(b)
 		}
 	}
 	d.rebuildOffsets()
+	return d.CommandLevel
+}
+
+func (d *LogDocument) ToggleExpandAll() bool {
+	d.CycleCommandLevel()
 	return d.ExpandAll
+}
+
+// ToggleBlockAt toggles expansion on the collapsible command or tool block containing lineIdx.
+func (d *LogDocument) ToggleBlockAt(lineIdx int) bool {
+	for _, b := range d.Blocks {
+		if lineIdx >= b.StartLine && lineIdx < b.StartLine+b.LineCount {
+			if b.Kind != BlockCommandGroup && b.Kind != BlockToolResult {
+				return false
+			}
+			b.Expanded = !b.Expanded
+			d.renderBlock(b)
+			d.rebuildOffsets()
+			return true
+		}
+	}
+	return false
 }
 
 func (d *LogDocument) SetPalette(p Palette) {
@@ -531,9 +561,17 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 		b.PlainLines = pl
 
 	case BlockCommandGroup:
+		if d.CommandLevel == CommandsHidden && !b.Expanded {
+			b.Styled = nil
+			return
+		}
 		b.Styled = d.renderCommandGroup(b, replyPad+"  ", maxInt(12, contentW-2))
 
 	case BlockToolResult:
+		if d.CommandLevel == CommandsHidden && !b.Expanded {
+			b.Styled = nil
+			return
+		}
 		dot := StyleFG(p.OK).Render("●")
 		if !b.OK {
 			dot = StyleFG(p.Err).Render("●")
@@ -626,7 +664,7 @@ func (d *LogDocument) renderCommandGroup(b *LogBlock, pad string, contentW int) 
 	if len(cmds) == 0 {
 		return nil
 	}
-	expanded := d.ExpandAll || b.Expanded
+	expanded := d.ExpandAll || d.CommandLevel == CommandsExpanded || b.Expanded
 
 	counts := map[CommandVerb]int{}
 	var failed []CommandItem
@@ -655,7 +693,7 @@ func (d *LogDocument) renderCommandGroup(b *LogBlock, pad string, contentW int) 
 		if c.Exit != 0 && strings.TrimSpace(c.Output) != "" {
 			out = append(out, renderTailLines(c.Output, 8, pad+"  ", p, contentW-2)...)
 		}
-		return out
+		return append(out, "")
 	}
 
 	if !expanded {
@@ -682,7 +720,7 @@ func (d *LogDocument) renderCommandGroup(b *LogBlock, pad string, contentW int) 
 			out = append(out, pad+"  "+StyleFG(p.Err).Render(fmt.Sprintf("exit %d: %s", fc.Exit, truncateLabel(fc.Command, contentW-12))))
 			out = append(out, renderTailLines(fc.Output, 8, pad+"    ", p, contentW-4)...)
 		}
-		return out
+		return append(out, "")
 	}
 
 	// Expanded view: show all commands up to 500 output lines each.
@@ -694,7 +732,7 @@ func (d *LogDocument) renderCommandGroup(b *LogBlock, pad string, contentW int) 
 		out = append(out, pad+dot+" "+StyleFGBold(p.Text).Render(string(c.Verb))+" "+StyleFG(p.Dim).Render(truncateLabel(c.Command, contentW-10)))
 		out = append(out, renderTailLines(c.Output, 500, pad+"  ", p, contentW-2)...)
 	}
-	return out
+	return append(out, "")
 }
 
 func renderTailLines(output string, maxLines int, indent string, p Palette, width int) []string {

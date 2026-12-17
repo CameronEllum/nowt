@@ -9,6 +9,7 @@ import (
 
 	fhruntime "nowt/internal/runtime"
 	"nowt/internal/session"
+	"nowt/internal/snapshots"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 	xansi "github.com/charmbracelet/x/ansi"
@@ -90,6 +91,18 @@ func TestLogDocumentBehavior(t *testing.T) {
 	}
 	if !strings.Contains(doc.PlainText(), "internal/a.go:1:") {
 		t.Fatalf("expected expanded output to show search output")
+	}
+	if lvl := doc.CycleCommandLevel(); lvl != CommandsHidden {
+		t.Fatalf("expected 2nd Ctrl-O cycle -> CommandsHidden (2), got %d", lvl)
+	}
+	if strings.Contains(doc.PlainText(), "commands") || strings.Contains(doc.PlainText(), "internal/a.go:1:") {
+		t.Fatalf("expected CommandsHidden to hide even summary pill, got:\n%s", doc.PlainText())
+	}
+	if lvl := doc.CycleCommandLevel(); lvl != CommandsSummary {
+		t.Fatalf("expected 3rd Ctrl-O cycle -> CommandsSummary (0), got %d", lvl)
+	}
+	if !strings.Contains(doc.PlainText(), "3 commands (search 1, list 1, run 1)") {
+		t.Fatalf("expected CommandsSummary restored on 3rd cycle, got:\n%s", doc.PlainText())
 	}
 
 	doc.AppendReply("Here is **markdown** with `inline_code`.")
@@ -259,6 +272,23 @@ func TestStreamReplyAndViewportClipping(t *testing.T) {
 		if w := xansi.StringWidth(ln); w > m.Width {
 			t.Fatalf("expected every rendered line <= %d cols, got %d (%q)", m.Width, w, ln)
 		}
+	}
+
+	// Verify progressive markdown & unclosed code fence styling during streaming.
+	m.Update(agentEventMsg{
+		Kind: "stream",
+		Data: map[string]any{
+			"event": "response.output_text.delta",
+			"data":  map[string]any{"delta": "\n\n**BoldTitle** and `inline_tok`\n\n```go\nfunc live() {}"},
+		},
+	})
+	styledStream := strings.Join(m.renderedStreamLines(), "\n")
+	strippedStream := xansi.Strip(styledStream)
+	if strings.Contains(strippedStream, "**BoldTitle**") || !strings.Contains(strippedStream, "BoldTitle") {
+		t.Fatalf("expected **BoldTitle** rendered progressively as markdown, got:\n%s", strippedStream)
+	}
+	if strings.Contains(strippedStream, "```") || !strings.Contains(strippedStream, "func live() {}") {
+		t.Fatalf("expected open fenced code block rendered cleanly mid-stream, got:\n%s", strippedStream)
 	}
 
 	m.Update(turnDoneMsg{
@@ -528,18 +558,25 @@ func TestDelineatedUserAndReplyBars(t *testing.T) {
 		t.Fatalf("expected tree connectors removed, got:\n%s", plain)
 	}
 
-	var userLine, cmdLine, replyLine, closeLine string
-	for i, ln := range strings.Split(plain, "\n") {
+	var userLine, cmdLine, afterCmdLine, replyLine, closeLine string
+	lines := strings.Split(plain, "\n")
+	for i, ln := range lines {
 		switch {
 		case strings.Contains(ln, "hi"):
 			userLine = ln
 		case strings.Contains(ln, "Run echo ok"):
 			cmdLine = doc.Lines()[i]
+			if i+1 < len(lines) {
+				afterCmdLine = lines[i+1]
+			}
 		case strings.Contains(ln, "Hi! What can I help you with?"):
 			replyLine = doc.Lines()[i]
 		case strings.Contains(ln, "4s"):
 			closeLine = doc.Lines()[i]
 		}
+	}
+	if afterCmdLine != "" {
+		t.Fatalf("expected blank line after command pill, got %q", afterCmdLine)
 	}
 	if !strings.HasPrefix(userLine, "    hi") {
 		t.Fatalf("expected plain user line to align cleanly at '    hi', got %q", userLine)
@@ -602,20 +639,23 @@ func TestDelineatedUserAndReplyBars(t *testing.T) {
 			t.Fatalf("composer line exceeded width 80 (%d): %q", w, xansi.Strip(ln))
 		}
 	}
-	if len(comp) != 5 {
-		t.Fatalf("expected 5 composer rows (top half, input, spacer, attrs, bottom half), got %d", len(comp))
+	if len(comp) != 6 {
+		t.Fatalf("expected 6 composer rows (rule, top half, input, spacer, attrs, bottom half), got %d", len(comp))
 	}
-	if !strings.HasPrefix(xansi.Strip(comp[0]), " ▖▄▄") || !strings.HasPrefix(xansi.Strip(comp[4]), " ▘▀▀") {
-		t.Fatalf("expected half-height ▄/▀ edges on composer, got top=%q bot=%q", xansi.Strip(comp[0]), xansi.Strip(comp[4]))
+	if !strings.HasPrefix(xansi.Strip(comp[0]), " ───") {
+		t.Fatalf("expected thin rule above composer, got %q", xansi.Strip(comp[0]))
 	}
-	if strings.TrimSpace(strings.TrimPrefix(xansi.Strip(comp[2]), " ▌")) != "" {
-		t.Fatalf("expected blank spacer row between input and attributes, got %q", xansi.Strip(comp[2]))
+	if !strings.HasPrefix(xansi.Strip(comp[1]), " ▖▄▄") || !strings.HasPrefix(xansi.Strip(comp[5]), " ▘▀▀") {
+		t.Fatalf("expected half-height ▄/▀ edges on composer, got top=%q bot=%q", xansi.Strip(comp[1]), xansi.Strip(comp[5]))
 	}
-	if !strings.Contains(xansi.Strip(comp[3]), "Nowt · DeepSeek V4.1 Flash OpenCode Go · high") {
-		t.Fatalf("expected OpenCode-style model attributes row, got %q", xansi.Strip(comp[3]))
+	if strings.TrimSpace(strings.TrimPrefix(xansi.Strip(comp[3]), " ▌")) != "" {
+		t.Fatalf("expected blank spacer row between input and attributes, got %q", xansi.Strip(comp[3]))
 	}
-	if !strings.HasPrefix(xansi.Strip(comp[1]), " ▌  ") {
-		t.Fatalf("expected composer to have LHS ' ▌  ' bar, got %q", xansi.Strip(comp[1]))
+	if !strings.Contains(xansi.Strip(comp[4]), "Nowt · DeepSeek V4.1 Flash OpenCode Go · high") {
+		t.Fatalf("expected OpenCode-style model attributes row, got %q", xansi.Strip(comp[4]))
+	}
+	if !strings.HasPrefix(xansi.Strip(comp[2]), " ▌  ") {
+		t.Fatalf("expected composer to have LHS ' ▌  ' bar, got %q", xansi.Strip(comp[2]))
 	}
 }
 
@@ -656,5 +696,159 @@ func TestMaxLineWidthConfigAndSlashCommand(t *testing.T) {
 	m.handleSlashCommand("/width default")
 	if m.MaxLineWidth != 120 || m.Doc.Width != 120 {
 		t.Fatalf("expected /width default to restore 120, got max=%d doc=%d", m.MaxLineWidth, m.Doc.Width)
+	}
+
+	// /new (switchSession) must preserve the 120-col cap even on a 200-col terminal.
+	m.handleSlashCommand("/new")
+	if m.Doc.Width != 120 {
+		t.Fatalf("expected /new to keep Doc.Width capped at 120, got %d", m.Doc.Width)
+	}
+
+	// Verify 150-char prose and fenced code blocks wrap within 120 cols.
+	long150 := "The quick brown fox jumps over the lazy dog while the patient engineer carefully counts every single character in this line exactly one hundred fifty."
+	m.Doc.AppendReply(long150 + "\n\n```text\n" + long150 + "\n```")
+	for _, ln := range m.Doc.Lines() {
+		if w := xansi.StringWidth(ln); w > 120 {
+			t.Fatalf("expected wrapped conversation line <= 120 cols, got %d (%q)", w, xansi.Strip(ln))
+		}
+	}
+}
+
+func TestUIImprovementsPalettesPaletteModalActivityAndClickExpand(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+
+	// 1. Grit and Moor themes resolve cleanly.
+	if p := DetectTheme("grit"); p.Name != "grit" || !p.Dark {
+		t.Fatalf("expected grit dark palette, got %+v", p)
+	}
+	if p := DetectTheme("moor"); p.Name != "moor" || !p.Dark {
+		t.Fatalf("expected moor dark palette, got %+v", p)
+	}
+
+	// 2. Per-block command toggle only expands the clicked block.
+	doc := NewLogDocument(GritPalette, 80)
+	doc.AppendCommand("echo first", "first output line", 0)
+	b1Line := doc.Blocks[len(doc.Blocks)-1].StartLine
+	doc.AppendReply("Between commands.")
+	doc.AppendCommand("echo second", "second output line", 0)
+	if strings.Contains(doc.PlainText(), "first output line") || strings.Contains(doc.PlainText(), "second output line") {
+		t.Fatalf("expected command outputs hidden initially, got:\n%s", doc.PlainText())
+	}
+	if !doc.ToggleBlockAt(b1Line) {
+		t.Fatalf("expected ToggleBlockAt on command block to succeed")
+	}
+	plain := doc.PlainText()
+	if !strings.Contains(plain, "first output line") || strings.Contains(plain, "second output line") {
+		t.Fatalf("expected only first block expanded, got:\n%s", plain)
+	}
+
+	// 3. Activity retry countdown, detached scroll pill, and quiet transcript_edit.
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	m.Width, m.Height = 100, 30
+	m.Busy = true
+	m.TurnStart = time.Now().Add(-5 * time.Second)
+	m.TurnCount = 2
+	m.Follow = false
+	m.handleAgentEvent("retry", map[string]any{"reason": "rate_limit", "wait_s": 5.0})
+	if m.Follow {
+		t.Fatalf("expected handleAgentEvent not to override detached Follow=false")
+	}
+	act := xansi.Strip(strings.Join(m.renderActivity(), "\n"))
+	if !strings.Contains(act, "Retrying in") || !strings.Contains(act, "turn 2") || !strings.Contains(act, "New output (ctrl+end)") {
+		t.Fatalf("unexpected activity line: %q", act)
+	}
+
+	m.handleAgentEvent("transcript_edit", map[string]any{"tokens_before": 42000, "tokens_after_est": 18500})
+	if !strings.Contains(m.Doc.PlainText(), "42.0K → 18.5K") {
+		t.Fatalf("expected inline transcript_edit token delta, got:\n%s", m.Doc.PlainText())
+	}
+
+	// 4. Unified modal Band + half-height edges + Ctrl-P command palette + theme switcher.
+	m.Busy = false
+	m.Update(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
+	if m.Modal == nil || m.Modal.ID != "palette" {
+		t.Fatalf("expected Ctrl-P to open command palette modal, got %+v", m.Modal)
+	}
+	renderedModal := xansi.Strip(m.Modal.Render(100, 30, GritPalette))
+	if !strings.Contains(renderedModal, "▖▄▄") || !strings.Contains(renderedModal, "▘▀▀") || !strings.Contains(renderedModal, "Command palette") {
+		t.Fatalf("expected unified half-height modal card, got:\n%s", renderedModal)
+	}
+	m.Modal = nil
+	m.handleSlashCommand("/theme moor")
+	if m.Palette.Name != "moor" || m.CopyToast != "Theme: moor" {
+		t.Fatalf("expected /theme moor toast and palette switch, got pal=%s toast=%q", m.Palette.Name, m.CopyToast)
+	}
+
+	// 5. Rewind diff summary formatter.
+	sum := formatRewindDiffSummary([]snapshots.FileChange{
+		{Path: "internal/tui/app.go", Added: 10, Deleted: 2},
+		{Path: "internal/tui/logdoc.go", Added: 4, Deleted: 1},
+	})
+	if sum != "+14/-3 across 2 file(s): app.go, logdoc.go" {
+		t.Fatalf("unexpected rewind diff summary: %q", sum)
+	}
+}
+
+func TestNotifySoundConfigAndCommand(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+
+	ag := fhruntime.NewAgent(t.TempDir())
+	if fhruntime.CfgBool(ag.Cfg, "notify_sound", false) {
+		t.Fatalf("expected notify_sound default to be false")
+	}
+
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	if m.NotifySound {
+		t.Fatalf("expected Model.NotifySound default to be false")
+	}
+
+	var played []bool
+	m.soundPlayer = func(ok bool) {
+		played = append(played, ok)
+	}
+
+	// Interrupted turns must never ring, even when enabled later.
+	m.NotifySound = true
+	m.Update(turnDoneMsg{Status: "interrupted"})
+	if len(played) != 0 {
+		t.Fatalf("expected interrupted turn not to play sound, got %v", played)
+	}
+
+	// Completed turn plays ok=true; error turn plays ok=false.
+	m.Update(turnDoneMsg{Status: "replied", Summary: "done"})
+	m.Update(turnDoneMsg{Status: "error", Summary: "boom"})
+	if len(played) != 2 || !played[0] || played[1] {
+		t.Fatalf("unexpected soundPlayer calls for turnDoneMsg: %v", played)
+	}
+
+	// Reset and verify /sound off and /sound on persist globally and play preview on enable.
+	played = nil
+	m.handleSlashCommand("/sound off")
+	if m.NotifySound || m.CopyToast != "Audio notifications disabled" {
+		t.Fatalf("expected /sound off to disable and toast, got enabled=%v toast=%q", m.NotifySound, m.CopyToast)
+	}
+	if len(played) != 0 {
+		t.Fatalf("expected /sound off not to play sound, got %v", played)
+	}
+	if saved, ok := session.LoadSettings()["notify_sound"].(bool); !ok || saved {
+		t.Fatalf("expected persisted notify_sound=false, got %v (present=%v)", saved, ok)
+	}
+
+	// When disabled, completed turns stay silent.
+	m.Update(turnDoneMsg{Status: "replied", Summary: "quiet"})
+	if len(played) != 0 {
+		t.Fatalf("expected silent turn when NotifySound=false, got %v", played)
+	}
+
+	m.handleSlashCommand("/sound on")
+	if !m.NotifySound || m.CopyToast != "Audio notifications enabled" {
+		t.Fatalf("expected /sound on to enable and toast, got enabled=%v toast=%q", m.NotifySound, m.CopyToast)
+	}
+	if len(played) != 1 || !played[0] {
+		t.Fatalf("expected /sound on preview chime, got %v", played)
+	}
+	if saved, ok := session.LoadSettings()["notify_sound"].(bool); !ok || !saved {
+		t.Fatalf("expected persisted notify_sound=true, got %v (present=%v)", saved, ok)
 	}
 }

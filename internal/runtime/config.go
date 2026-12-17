@@ -111,6 +111,7 @@ func DefaultConfig() map[string]any {
 		"prompt_cache_key":             true,
 		"status_line":                  true,
 		"progress_updates":             false,
+		"notify_sound":                 false,
 		"mid_turn_steering":            "auto",
 		"request_max_retries":          4,
 		"stream_max_retries":           5,

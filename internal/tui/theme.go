@@ -88,21 +88,81 @@ var LightPalette = Palette{
 	},
 }
 
-// PaletteFor returns the requested palette ("dark" or "light").
-func PaletteFor(name string) Palette {
-	if strings.EqualFold(strings.TrimSpace(name), "light") {
-		return LightPalette
-	}
-	return DarkPalette
+var GritPalette = Palette{
+	Name:   "grit",
+	Dark:   true,
+	Accent: "#E0A458",
+	Text:   "#ECEAE4",
+	Dim:    "#9B9992",
+	Rule:   "#52514E",
+	OK:     "#78C091",
+	Err:    "#E56B6F",
+	Warn:   "#E0A458",
+	Code:   "#64B5C6",
+	Shell:  "#D96B98",
+	Str:    "#8EC89A",
+	Num:    "#E5B976",
+	AddBG:  "#183324",
+	DelBG:  "#3F1D22",
+	Add:    "#85D6A3",
+	Del:    "#F29BA5",
+	Band:   "#212224",
+	Stops: [8]string{
+		"#E0A458", "#DC8E4F", "#D57452", "#C95D63",
+		"#B65A86", "#956BA9", "#788EBE", "#64B5C6",
+	},
 }
 
-// DetectTheme resolves "dark", "light", or "auto" (checking COLORFGBG and terminal state).
+var MoorPalette = Palette{
+	Name:   "moor",
+	Dark:   true,
+	Accent: "#B39DF3",
+	Text:   "#EFEFF5",
+	Dim:    "#9698A6",
+	Rule:   "#4E505E",
+	OK:     "#6BD19A",
+	Err:    "#FF757F",
+	Warn:   "#E5B567",
+	Code:   "#7FB5FF",
+	Shell:  "#F7768E",
+	Str:    "#9ECE6A",
+	Num:    "#E0AF68",
+	AddBG:  "#163226",
+	DelBG:  "#421D26",
+	Add:    "#8BE0B0",
+	Del:    "#FF9CA6",
+	Band:   "#1C1D22",
+	Stops: [8]string{
+		"#E5B567", "#E69868", "#EA7B74", "#E2678A",
+		"#C974B8", "#B39DF3", "#8AA8FC", "#7FB5FF",
+	},
+}
+
+// PaletteFor returns the requested palette ("dark", "light", "grit", or "moor").
+func PaletteFor(name string) Palette {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "light":
+		return LightPalette
+	case "grit":
+		return GritPalette
+	case "moor":
+		return MoorPalette
+	default:
+		return DarkPalette
+	}
+}
+
+// DetectTheme resolves "dark", "light", "grit", "moor", or "auto" (checking COLORFGBG and terminal state).
 func DetectTheme(setting string) Palette {
 	switch strings.ToLower(strings.TrimSpace(setting)) {
 	case "light":
 		return LightPalette
 	case "dark":
 		return DarkPalette
+	case "grit":
+		return GritPalette
+	case "moor":
+		return MoorPalette
 	}
 	if fgbg := os.Getenv("COLORFGBG"); fgbg != "" {
 		parts := strings.Split(fgbg, ";")

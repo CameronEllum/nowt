@@ -736,6 +736,7 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 	if contentW < 10 {
 		contentW = 10
 	}
+	ruleRow := leftMargin + StyleFG(p.Rule).Render(strings.Repeat("─", cardW))
 	topRow := leftMargin + topBar + lipgloss.NewStyle().Foreground(bandBG).Render(strings.Repeat("▄", innerTotal))
 	spacerRow := leftMargin + lhsBar + bandStyle.Render(strings.Repeat(" ", innerTotal))
 	botRow := leftMargin + botBar + lipgloss.NewStyle().Foreground(bandBG).Render(strings.Repeat("▀", innerTotal))
@@ -798,7 +799,7 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 	}
 
 	var out []string
-	out = append(out, topRow)
+	out = append(out, ruleRow, topRow)
 	out = append(out, body...)
 	if !meta.Empty() {
 		out = append(out, spacerRow)

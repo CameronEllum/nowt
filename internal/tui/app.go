@@ -105,9 +105,17 @@ type Model struct {
 	TurnStart    time.Time
 	TurnCount    int
 	Activity     string
-	StreamReply  strings.Builder
+	RetryReason      string
+	RetryUntil       time.Time
+	StreamReply      strings.Builder
+	streamCacheSrc   string
+	streamCacheW     int
+	streamCachePal   string
+	streamCacheMath  string
+	streamCacheLines []string
 	ShowThinking  bool
 	MouseEnabled  bool
+	NotifySound   bool
 	BarKind       string
 	MaxLineWidth  int
 	ShowAllModels bool
@@ -126,6 +134,7 @@ type Model struct {
 	DragEndY       int
 	DragEndX       int
 	CopyToast      string
+	CopyToastOK    bool
 	CopyToastUntil time.Time
 
 	program         *tea.Program
@@ -139,6 +148,7 @@ type Model struct {
 	cachedNiceModel   string
 	cachedProvName    string
 	gitBranch         string
+	soundPlayer       func(ok bool)
 }
 
 func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
@@ -168,6 +178,7 @@ func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
 		Follow:       true,
 		ShowThinking: showThink,
 		MouseEnabled: mouse,
+		NotifySound:  fhruntime.CfgBool(cfg, "notify_sound", false),
 		BarKind:      barKind,
 		MaxLineWidth: maxLineW,
 	}
@@ -357,12 +368,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case copiedMsg:
 		if msg.Err != nil {
-			m.CopyToast = "Copy failed: " + msg.Err.Error()
-		} else {
-			m.CopyToast = fmt.Sprintf("Copied %d chars", msg.Chars)
+			return m, m.showToast("Copy failed: "+msg.Err.Error(), false, 2500*time.Millisecond)
 		}
-		m.CopyToastUntil = time.Now().Add(2 * time.Second)
-		return m, tea.Tick(2*time.Second, func(t time.Time) tea.Msg { return tickMsg{At: t} })
+		return m, m.showToast(fmt.Sprintf("Copied %d chars", msg.Chars), true, 2*time.Second)
 
 	case agentEventMsg:
 		m.handleAgentEvent(msg.Kind, msg.Data)
@@ -371,9 +379,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case turnDoneMsg:
 		m.Busy = false
 		m.Activity = ""
+		m.RetryReason = ""
+		m.RetryUntil = time.Time{}
 		m.slashCompsValid = false
 		flushed := strings.TrimSpace(m.StreamReply.String())
-		m.StreamReply.Reset()
+		m.resetStreamCache()
 		ok := msg.Status == "replied" || msg.Status == "done"
 		if flushed != "" {
 			m.Doc.AppendReply(flushed)
@@ -395,6 +405,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			note = msg.Err.Error()
 		}
 		m.Doc.AppendTurnClose(dur, ok, note)
+		if m.NotifySound && msg.Status != "interrupted" {
+			m.playNotifySound(ok)
+		}
 		if m.Snaps != nil && m.Snaps.Disabled == "" {
 			ch := make(chan struct{})
 			m.lastSnap = ch
@@ -403,7 +416,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				_, _ = m.Snaps.Checkpoint(truncateLabel(msg.Summary, 64))
 			}()
 		}
-		m.followBottom()
+		m.clampScroll()
 		return m, nil
 
 	case tea.MouseMsg:
@@ -421,12 +434,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 	switch kind {
 	case "model_call":
+		m.RetryReason = ""
+		m.RetryUntil = time.Time{}
 		m.Activity = "Thinking"
 	case "stream":
 		evName, _ := data["event"].(string)
 		evData, _ := data["data"].(map[string]any)
 		switch evName {
 		case "response.output_text.delta":
+			m.RetryReason = ""
+			m.RetryUntil = time.Time{}
 			m.Activity = "Writing"
 			if delta, _ := evData["delta"].(string); delta != "" {
 				m.StreamReply.WriteString(delta)
@@ -454,6 +471,8 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 			m.StreamReply.WriteString(delta)
 		}
 	case "tool_start":
+		m.RetryReason = ""
+		m.RetryUntil = time.Time{}
 		tool, _ := data["name"].(string)
 		if tool == "" {
 			tool, _ = data["tool"].(string)
@@ -470,7 +489,7 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 		m.Activity = act
 		if txt := strings.TrimSpace(m.StreamReply.String()); txt != "" {
 			m.Doc.AppendReply(txt)
-			m.StreamReply.Reset()
+			m.resetStreamCache()
 		}
 	case "tool_end":
 		tool, _ := data["name"].(string)
@@ -502,30 +521,45 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 			m.Doc.AppendToolResult(tool, outStr, ok)
 		}
 	case "transcript_edit", "context_edit":
-		before := jsonFloat(data["before_pct"])
-		after := jsonFloat(data["after_pct"])
 		note, _ := data["note"].(string)
 		if note == "" {
 			tb := jsonFloat(data["tokens_before"])
 			ta := jsonFloat(data["tokens_after_est"])
 			if tb > 0 || ta > 0 {
-				note = fmt.Sprintf("%s → %s tokens", formatCompactTokens(tb), formatCompactTokens(ta))
+				note = fmt.Sprintf("%s → %s", formatCompactTokens(tb), formatCompactTokens(ta))
 			}
 		}
-		if before > 0 || after > 0 {
-			m.Slam = NewSlam(before, after, note, data["by_model"] != false)
-		} else {
-			label, _ := data["label"].(string)
-			if label == "" {
+		if note == "" {
+			before := jsonFloat(data["before_pct"])
+			after := jsonFloat(data["after_pct"])
+			if before > 0 || after > 0 {
+				note = fmt.Sprintf("%.0f%% → %.0f%%", before*100, after*100)
+			}
+		}
+		label, _ := data["label"].(string)
+		if label == "" {
+			if kind == "transcript_edit" {
 				label = "Context edited"
+			} else {
+				label = "Context updated"
 			}
-			m.Doc.AppendContextEdit(label, note)
 		}
+		m.Doc.AppendContextEdit(label, note)
 	case "retry":
-		if msgStr, _ := data["error"].(string); msgStr != "" {
-			m.Activity = "Retrying"
-			m.Doc.AppendNotice("Retrying: "+truncateLabel(msgStr, 100), false)
+		reason, _ := data["reason"].(string)
+		if reason == "" {
+			reason, _ = data["error"].(string)
 		}
+		if reason == "" {
+			reason = "transient error"
+		}
+		m.RetryReason = truncateLabel(reason, 40)
+		if at := jsonFloat(data["retry_at"]); at > 0 {
+			m.RetryUntil = time.UnixMilli(int64(at * 1000))
+		} else if ws := jsonFloat(data["wait_s"]); ws > 0 {
+			m.RetryUntil = time.Now().Add(time.Duration(ws * float64(time.Second)))
+		}
+		m.Activity = "Retrying"
 	case "delivered":
 		if data["steered"] == true {
 			if txt, _ := data["text"].(string); txt != "" {
@@ -539,7 +573,7 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 			m.Doc.AppendUserBand(txt, m.TurnCount)
 		}
 	}
-	m.followBottom()
+	m.clampScroll()
 }
 
 var exitBracketRe = regexp.MustCompile(`\[exit (\d+)`)
@@ -572,11 +606,29 @@ func (m *Model) agentObserver() func(kind string, data map[string]any) {
 	}
 }
 
+func (m *Model) showToast(msg string, ok bool, d time.Duration) tea.Cmd {
+	if d <= 0 {
+		d = 2 * time.Second
+	}
+	m.CopyToast = msg
+	m.CopyToastOK = ok
+	m.CopyToastUntil = time.Now().Add(d)
+	return tea.Tick(d, func(t time.Time) tea.Msg { return tickMsg{At: t} })
+}
+
+func (m *Model) playNotifySound(ok bool) {
+	if m.soundPlayer != nil {
+		m.soundPlayer(ok)
+		return
+	}
+	go platform.PlayNotifySound(ok)
+}
+
 func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if m.Modal != nil {
 		return m, nil
 	}
-	_, _, _, vpH := m.layoutChrome()
+	_, activityLines, _, vpH := m.layoutChrome()
 	docLen := m.Doc.LineCount()
 	scroll := m.effectiveScroll(vpH, docLen)
 
@@ -601,6 +653,10 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.(type) {
 	case tea.MouseClickMsg:
+		if ev.Button == tea.MouseLeft && ev.Y >= vpH && ev.Y < vpH+len(activityLines) && !m.Follow {
+			m.followBottom()
+			return m, nil
+		}
 		if ev.Button == tea.MouseLeft && ev.Y < vpH {
 			m.DragActive = true
 			m.HasSelection = true
@@ -621,6 +677,9 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.DragEndX = ev.X
 			if m.DragStartY == m.DragEndY && m.DragStartX == m.DragEndX {
 				m.HasSelection = false
+				if m.Doc.ToggleBlockAt(docLine) {
+					m.clampScroll()
+				}
 				return m, nil
 			}
 			sel := m.Doc.ExtractRange(m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX)
@@ -791,9 +850,9 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.Busy {
 			m.Agent.Cancel()
-			m.Doc.AppendNotice("Cancelling current turn…", false)
-			m.followBottom()
-			return m, nil
+			m.RetryReason = ""
+			m.RetryUntil = time.Time{}
+			return m, m.showToast("Cancelling turn…", false, 2*time.Second)
 		}
 		now := time.Now()
 		if !m.PendingCtrlC.IsZero() && now.Sub(m.PendingCtrlC) < 1500*time.Millisecond {
@@ -801,9 +860,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		m.PendingCtrlC = now
-		m.Doc.AppendNotice("Press Ctrl-C again to exit.", false)
-		m.followBottom()
-		return m, nil
+		return m, m.showToast("Ctrl-C again to exit", false, 1600*time.Millisecond)
 
 	case "esc":
 		if m.HasSelection {
@@ -817,9 +874,9 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.Busy {
 			m.Agent.Cancel()
-			m.Doc.AppendNotice("Stopping current turn…", false)
-			m.followBottom()
-			return m, nil
+			m.RetryReason = ""
+			m.RetryUntil = time.Time{}
+			return m, m.showToast("Stopping turn…", false, 2*time.Second)
 		}
 		if m.Input.ViEnabled && m.Input.ViMode == "insert" {
 			m.Input.ViMode = "normal"
@@ -834,9 +891,16 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "ctrl+o":
-		m.Doc.ToggleExpandAll()
-		m.followBottom()
-		return m, nil
+		lvl := m.Doc.CycleCommandLevel()
+		m.clampScroll()
+		switch lvl {
+		case CommandsExpanded:
+			return m, m.showToast("Commands: expanded", true, 1800*time.Millisecond)
+		case CommandsHidden:
+			return m, m.showToast("Commands: hidden", true, 1800*time.Millisecond)
+		default:
+			return m, m.showToast("Commands: summary", true, 1800*time.Millisecond)
+		}
 
 	case "ctrl+f":
 		m.SearchMode = true
@@ -884,6 +948,13 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
 			return editorDoneMsg{Err: err, Path: m.draftTmp, Draft: true}
 		})
+
+	case "ctrl+p":
+		return m, m.openCommandPalette()
+
+	case "ctrl+end":
+		m.followBottom()
+		return m, nil
 
 	case "alt+p":
 		if !m.Busy {
@@ -1285,9 +1356,8 @@ func (m *Model) submitMessage(text string, imgs []PlaceholderToken) tea.Cmd {
 
 	if m.Busy {
 		m.Agent.QueueMessage(text, dataParts)
-		m.Doc.AppendNotice("Queued steering message: "+truncateLabel(text, 70), true)
 		m.followBottom()
-		return nil
+		return m.showToast("Queued: "+truncateLabel(text, 40), true, 2*time.Second)
 	}
 
 	if prob := session.CredentialsProblem(m.Agent.Cfg); prob != "" {
@@ -1325,11 +1395,9 @@ func (m *Model) View() tea.View {
 			compLines, activityLines, footerLine, vpH := m.layoutChrome()
 
 			docLines := m.Doc.Lines()
-			if streamTxt := strings.TrimSpace(m.StreamReply.String()); streamTxt != "" {
+			if streamLines := m.renderedStreamLines(); len(streamLines) > 0 {
 				docLines = append([]string(nil), docLines...)
-				for _, wl := range WrapText(streamTxt, maxInt(16, m.docWidth()-4)) {
-					docLines = append(docLines, "  "+StyleFG(p.Text).Render(wl))
-				}
+				docLines = append(docLines, streamLines...)
 			}
 			scroll := m.effectiveScroll(vpH, len(docLines))
 
@@ -1391,6 +1459,7 @@ func (m *Model) renderActivity() []string {
 	if m.Slam != nil && !m.Slam.Done(time.Now()) {
 		return m.Slam.StageLines(m.Width, p, maxInt(8, m.Width-52), maxInt(12, BarWidth(m.Width, m.BarKind)), time.Now(), m.BarKind)
 	}
+	var left string
 	if m.Busy {
 		secs := float64(time.Since(m.TurnStart).Seconds())
 		phase := 0.5 - 0.5*cosWave(secs, BreathSecs)
@@ -1399,12 +1468,57 @@ func (m *Model) renderActivity() []string {
 		if label == "" {
 			label = "Working"
 		}
+		if m.RetryReason != "" {
+			dotCol = p.Warn
+			rem := time.Until(m.RetryUntil).Round(time.Second)
+			if rem < 0 {
+				rem = 0
+			}
+			label = fmt.Sprintf("Retrying in %s (%s)", rem, m.RetryReason)
+		}
+		turnPart := ""
+		if m.TurnCount > 0 {
+			turnPart = fmt.Sprintf("turn %d · ", m.TurnCount)
+		}
 		el := FormatDuration(time.Since(m.TurnStart))
-		return []string{
-			" " + StyleFGBold(dotCol).Render("●") + " " + StyleFG(p.Text).Render(label) + StyleFG(p.Dim).Render(fmt.Sprintf(" · %s · Esc to stop", el)),
+		left = " " + StyleFGBold(dotCol).Render("●") + " " + StyleFG(p.Text).Render(label) + StyleFG(p.Dim).Render(fmt.Sprintf(" · %s%s · Esc to stop", turnPart, el))
+	}
+
+	var right string
+	if !m.Follow {
+		pillText := " ↓ Follow (ctrl+end) "
+		if m.Busy {
+			pillText = " ↓ New output (ctrl+end) "
+		}
+		right = lipgloss.NewStyle().Background(lipgloss.Color(p.Band)).Foreground(lipgloss.Color(p.Code)).Render(pillText) + " "
+	}
+
+	if left == "" && right == "" {
+		return nil
+	}
+	if left == "" {
+		gap := m.Width - lipgloss.Width(right)
+		if gap < 0 {
+			gap = 0
+		}
+		return []string{strings.Repeat(" ", gap) + right}
+	}
+	if right == "" {
+		return []string{left}
+	}
+	gap := m.Width - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 1 {
+		maxLeft := m.Width - lipgloss.Width(right) - 1
+		if maxLeft < 8 {
+			return []string{right}
+		}
+		left = xansi.Truncate(left, maxLeft, "…")
+		gap = m.Width - lipgloss.Width(left) - lipgloss.Width(right)
+		if gap < 1 {
+			gap = 1
 		}
 	}
-	return nil
+	return []string{left + strings.Repeat(" ", gap) + right}
 }
 
 func cosWave(secs, period float64) float64 {
@@ -1485,6 +1599,9 @@ func (m *Model) composerMeta(cfg map[string]any) ComposerMeta {
 		mode = "Shell"
 	}
 	var extras []string
+	if m.Doc != nil && m.Doc.CommandLevel == CommandsHidden {
+		extras = append(extras, "cmds hidden")
+	}
 	if m.Input.ViEnabled {
 		extras = append(extras, "vi:"+m.Input.ViMode)
 	}
@@ -1551,7 +1668,7 @@ func (m *Model) renderFooter() string {
 	if used > 0 {
 		ctxPart = fmt.Sprintf("%s (%.0f%%)", formatCompactTokens(used), pct)
 	}
-	right := StyleFG(p.Dim).Render(ctxPart+"  ") + StyleFG(p.Text).Render("?") + StyleFG(p.Dim).Render(" shortcuts ")
+	right := StyleFG(p.Dim).Render(ctxPart+"  ") + StyleFG(p.Text).Render("ctrl+p") + StyleFG(p.Dim).Render(" commands · ") + StyleFG(p.Text).Render("?") + StyleFG(p.Dim).Render(" help ")
 
 	rw := lipgloss.Width(right)
 	maxLeft := m.Width - rw - 3
@@ -1735,6 +1852,62 @@ func jsonFloat(v any) float64 {
 	default:
 		return 0
 	}
+}
+
+func (m *Model) resetStreamCache() {
+	m.StreamReply.Reset()
+	m.streamCacheSrc = ""
+	m.streamCacheW = 0
+	m.streamCachePal = ""
+	m.streamCacheMath = ""
+	m.streamCacheLines = nil
+}
+
+func closeOpenMarkdownFence(s string) string {
+	var openFence string
+	for _, raw := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		trim := strings.TrimSpace(raw)
+		if openFence == "" {
+			if strings.HasPrefix(trim, "```") {
+				openFence = "```"
+			} else if strings.HasPrefix(trim, "~~~") {
+				openFence = "~~~"
+			}
+		} else if strings.HasPrefix(trim, openFence) && strings.TrimSpace(strings.TrimPrefix(trim, openFence)) == "" {
+			openFence = ""
+		}
+	}
+	if openFence != "" {
+		return s + "\n" + openFence
+	}
+	return s
+}
+
+func (m *Model) renderedStreamLines() []string {
+	raw := strings.TrimSpace(m.StreamReply.String())
+	if raw == "" {
+		return nil
+	}
+	contentW := maxInt(16, m.docWidth()-4)
+	if raw == m.streamCacheSrc && contentW == m.streamCacheW && m.Palette.Name == m.streamCachePal && m.Doc.MathMode == m.streamCacheMath {
+		return m.streamCacheLines
+	}
+	prepared := closeOpenMarkdownFence(raw)
+	rendered, _ := RenderMarkdownWithMath(prepared, m.Palette, contentW, m.Doc.MathMode, m.Doc.MathRendererCmd)
+	out := make([]string, 0, len(rendered))
+	for _, ln := range rendered {
+		if IsGraphicsLine(ln) {
+			out = append(out, ln)
+			continue
+		}
+		out = append(out, "  "+ln)
+	}
+	m.streamCacheSrc = raw
+	m.streamCacheW = contentW
+	m.streamCachePal = m.Palette.Name
+	m.streamCacheMath = m.Doc.MathMode
+	m.streamCacheLines = out
+	return out
 }
 
 func (m *Model) docWidth() int {

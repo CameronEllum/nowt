@@ -53,11 +53,12 @@ var BuiltinSlashCommands = []SlashCommandSpec{
 	{Name: "logout", Description: "Clear saved OAuth tokens or API key", BusyOK: false},
 	{Name: "mcp", Description: "Inspect MCP server connection status & tools", BusyOK: false},
 	{Name: "skills", Description: "List discovered skills in home & workspace", BusyOK: true},
-	{Name: "theme", Description: "Switch theme: dark, light, or auto", BusyOK: true},
+	{Name: "theme", Description: "Switch theme: grit, moor, dark, light, or auto", BusyOK: true},
 	{Name: "width", Description: "Set max conversation line width (N, off, or default)", BusyOK: true},
 	{Name: "math", Description: "Configure LaTeX math mode (auto/unicode/sixel/kitty)", BusyOK: true},
 	{Name: "vim", Description: "Toggle Vi composer keybindings", BusyOK: true},
 	{Name: "mouse", Description: "Toggle mouse wheel & drag selection capture", BusyOK: true},
+	{Name: "sound", Description: "Toggle audio notification on completed turn (on/off)", BusyOK: true},
 	{Name: "help", Description: "Show keyboard shortcuts & slash commands", BusyOK: true},
 	{Name: "quit", Description: "Exit Nowt", BusyOK: true},
 }
@@ -159,9 +160,7 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		if m.ShowThinking {
 			state = "visible"
 		}
-		m.Doc.AppendNotice("Reasoning traces are now "+state+".", true)
-		m.followBottom()
-		return nil
+		return m.showToast("Reasoning traces "+state, true, 2*time.Second)
 
 	case "vim":
 		m.Input.ViEnabled = !m.Input.ViEnabled
@@ -171,19 +170,42 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		if m.Input.ViEnabled {
 			state = "enabled"
 		}
-		m.Doc.AppendNotice("Vi composer mode "+state+".", true)
-		m.followBottom()
-		return nil
+		return m.showToast("Vi mode "+state, true, 2*time.Second)
 
 	case "mouse":
 		m.MouseEnabled = !m.MouseEnabled
 		_ = session.SaveSetting("mouse", m.MouseEnabled)
 		if m.MouseEnabled {
-			m.Doc.AppendNotice("Mouse capture enabled (drag to copy, wheel to scroll).", true)
-		} else {
-			m.Doc.AppendNotice("Mouse capture disabled (terminal native selection active).", true)
+			return m.showToast("Mouse capture enabled", true, 2*time.Second)
 		}
-		return nil
+		return m.showToast("Mouse capture disabled", true, 2*time.Second)
+
+	case "sound":
+		arg := strings.ToLower(strings.TrimSpace(args))
+		next := !m.NotifySound
+		switch arg {
+		case "":
+		case "on", "true", "1", "enable", "enabled":
+			next = true
+		case "off", "false", "0", "disable", "disabled":
+			next = false
+		default:
+			state := "off"
+			if m.NotifySound {
+				state = "on"
+			}
+			m.Doc.AppendNotice(fmt.Sprintf("Audio notifications: %s. Usage: /sound [on|off]", state), false)
+			m.followBottom()
+			return nil
+		}
+		m.NotifySound = next
+		_ = session.SaveSetting("notify_sound", m.NotifySound)
+		session.SaveSessionSetting(m.Agent.Cfg, "notify_sound", m.NotifySound)
+		if m.NotifySound {
+			m.playNotifySound(true)
+			return m.showToast("Audio notifications enabled", true, 2*time.Second)
+		}
+		return m.showToast("Audio notifications disabled", true, 2*time.Second)
 
 	case "width":
 		arg := strings.ToLower(strings.TrimSpace(args))
@@ -205,9 +227,7 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		default:
 			n, convErr := strconv.Atoi(arg)
 			if convErr != nil || n < 24 || n > 1000 {
-				m.Doc.AppendNotice("Usage: /width <24..1000|off|default>", false)
-				m.followBottom()
-				return nil
+				return m.showToast("Usage: /width <24..1000|off|default>", false, 2500*time.Millisecond)
 			}
 			next = n
 		}
@@ -216,35 +236,26 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		m.Agent.SetCfg("max_line_width", next)
 		session.SaveSessionSetting(m.Agent.CfgSnapshot(), "max_line_width", next)
 		m.Doc.Reflow(m.docWidth())
-		m.followBottom()
+		m.clampScroll()
 		if next == 0 {
-			m.Doc.AppendNotice("Max line width disabled (using full terminal width).", true)
-		} else {
-			m.Doc.AppendNotice(fmt.Sprintf("Max line width set to %d chars.", next), true)
+			return m.showToast("Line width: full terminal", true, 2*time.Second)
 		}
-		return nil
+		return m.showToast(fmt.Sprintf("Line width: %d chars", next), true, 2*time.Second)
 
 	case "theme":
 		choice := strings.ToLower(strings.TrimSpace(args))
 		if choice == "" {
-			if m.Palette.Dark {
-				choice = "light"
-			} else {
-				choice = "dark"
-			}
+			return m.openThemeModal()
 		}
 		switch choice {
-		case "dark", "light", "auto":
+		case "grit", "moor", "dark", "light", "auto":
 			_ = session.SaveSetting("theme", choice)
 			m.Palette = DetectTheme(choice)
 			m.Doc.SetPalette(m.Palette)
-			m.Doc.AppendNotice("Theme switched to "+choice+" ("+m.Palette.Name+").", true)
-			m.followBottom()
+			return m.showToast("Theme: "+m.Palette.Name, true, 2*time.Second)
 		default:
-			m.Doc.AppendNotice("Usage: /theme [dark|light|auto]", false)
-			m.followBottom()
+			return m.showToast("Usage: /theme [grit|moor|dark|light|auto]", false, 2500*time.Millisecond)
 		}
-		return nil
 
 	case "math":
 		choice := strings.ToLower(strings.TrimSpace(args))
@@ -1306,8 +1317,20 @@ func (m *Model) switchSession(sessDir string) tea.Cmd {
 	m.Agent.Observer = m.agentObserver()
 	m.slashCompsValid = false
 	m.cachedCtxModel = ""
+	m.resetStreamCache()
 	m.Snaps = snapshots.NewSnapshots(sessDir, fhruntime.CfgString(ag.Cfg, "workdir", m.CWD))
-	m.Doc = NewLogDocument(m.Palette, m.Width)
+	maxLineW := fhruntime.CfgInt(ag.Cfg, "max_line_width", fhruntime.DefaultMaxLineWidth)
+	if maxLineW < 0 {
+		maxLineW = 0
+	}
+	m.MaxLineWidth = maxLineW
+	m.NotifySound = fhruntime.CfgBool(ag.Cfg, "notify_sound", false)
+	cmdLvl := m.Doc.CommandLevel
+	m.Doc = NewLogDocument(m.Palette, m.docWidth())
+	m.Doc.CommandLevel = cmdLvl
+	m.Doc.ExpandAll = cmdLvl == CommandsExpanded
+	m.Doc.MathMode = fhruntime.CfgString(ag.Cfg, "math_mode", "auto")
+	m.Doc.MathRendererCmd = fhruntime.CfgString(ag.Cfg, "math_renderer_cmd", "")
 	m.appendWelcomeBanner()
 	m.replaySessionHistory()
 	m.followBottom()
@@ -1433,20 +1456,105 @@ func (m *Model) openRewindModal() tea.Cmd {
 		commit, _ := rec["commit"].(string)
 		var scopeOpts []SelectOption
 		if commit != "" && m.Snaps != nil && m.Snaps.Disabled == "" {
-			files, _ := m.Snaps.PreviewRestoreTo(commit)
+			diffDetail := ""
+			if dr, dErr := m.Snaps.Diff(commit, "", 0, ""); dErr == nil && dr != nil {
+				diffDetail = formatRewindDiffSummary(dr.Files)
+			} else {
+				files, _ := m.Snaps.PreviewRestoreTo(commit)
+				diffDetail = fmt.Sprintf("%d files would change", len(files))
+			}
 			scopeOpts = append(scopeOpts,
-				SelectOption{ID: "both", Label: "Conversation & code", Detail: fmt.Sprintf("%d files would change", len(files))},
-				SelectOption{ID: "code", Label: "Code only", Detail: "Keep conversation, restore files"},
+				SelectOption{ID: "both", Label: "Conversation & code", Detail: diffDetail, FooterDetail: diffDetail},
+				SelectOption{ID: "code", Label: "Code only", Detail: diffDetail, FooterDetail: "Keep conversation, restore files (" + diffDetail + ")"},
 			)
 		}
 		scopeOpts = append(scopeOpts, SelectOption{ID: "conversation", Label: "Conversation only", Detail: "Leave working files untouched"})
-		m.Modal = NewSelectModal("rewind_scope", "What should be restored?", act.Option.Label, scopeOpts, false, func(sAct ModalAction) {
+		sel := NewSelectModal("rewind_scope", "What should be restored?", act.Option.Label, scopeOpts, false, func(sAct ModalAction) {
 			if !sAct.Confirmed || sAct.Option == nil {
 				return
 			}
 			m.applyRewind(rec, sAct.Option.ID)
 		})
+		sel.ShowDetailStrip = true
+		m.Modal = sel
 	})
+	return nil
+}
+
+func formatRewindDiffSummary(files []snapshots.FileChange) string {
+	if len(files) == 0 {
+		return "no file changes"
+	}
+	var add, del int
+	var names []string
+	for i, f := range files {
+		add += f.Added
+		del += f.Deleted
+		if i < 3 {
+			names = append(names, filepath.Base(f.Path))
+		}
+	}
+	if len(files) > 3 {
+		names = append(names, fmt.Sprintf("+%d more", len(files)-3))
+	}
+	return fmt.Sprintf("+%d/-%d across %d file(s): %s", add, del, len(files), strings.Join(names, ", "))
+}
+
+func (m *Model) openThemeModal() tea.Cmd {
+	opts := []SelectOption{
+		{ID: "grit", Label: "Millstone Grit", Detail: "Warm charcoal & gritstone ochre", Searchable: "grit millstone warm yorkshire"},
+		{ID: "moor", Label: "Pennine Moor", Detail: "Deep peat & heather purple", Searchable: "moor heather peat yorkshire"},
+		{ID: "dark", Label: "Dark", Detail: "Default dark palette", Searchable: "dark default"},
+		{ID: "light", Label: "Light", Detail: "High-contrast light palette", Searchable: "light"},
+		{ID: "auto", Label: "Auto", Detail: "Detect from terminal background", Searchable: "auto detect"},
+	}
+	for i := range opts {
+		if opts[i].ID == m.Palette.Name {
+			opts[i].Tag = "active"
+		}
+	}
+	sel := NewSelectModal("theme", "Select theme", "Current: "+m.Palette.Name, opts, true, func(act ModalAction) {
+		if !act.Confirmed || act.Option == nil {
+			return
+		}
+		_ = session.SaveSetting("theme", act.Option.ID)
+		m.Palette = DetectTheme(act.Option.ID)
+		m.Doc.SetPalette(m.Palette)
+		_ = m.showToast("Theme: "+m.Palette.Name, true, 2*time.Second)
+	})
+	sel.Compact = true
+	m.Modal = sel
+	return nil
+}
+
+func (m *Model) openCommandPalette() tea.Cmd {
+	shortcuts := map[string]string{
+		"model":  "Alt+P",
+		"rewind": "Esc Esc",
+		"help":   "?",
+		"quit":   "Ctrl-C×2",
+	}
+	var opts []SelectOption
+	for _, c := range BuiltinSlashCommands {
+		if m.Busy && !c.BusyOK {
+			continue
+		}
+		opts = append(opts, SelectOption{
+			ID:           c.Name,
+			Label:        "/" + c.Name,
+			Right:        shortcuts[c.Name],
+			FooterDetail: c.Description,
+			Searchable:   c.Name + " " + c.Description,
+		})
+	}
+	sel := NewSelectModal("palette", "Command palette", "Filter and run any command", opts, true, func(act ModalAction) {
+		if !act.Confirmed || act.Option == nil {
+			return
+		}
+		m.handleSlashCommand("/" + act.Option.ID)
+	})
+	sel.ShowDetailStrip = true
+	m.Modal = sel
 	return nil
 }
 
@@ -1469,7 +1577,12 @@ func (m *Model) applyRewind(rec map[string]any, what string) {
 				m.Agent.SaveTranscript(true)
 			}
 		}
-		m.Doc = NewLogDocument(m.Palette, m.Width)
+		mathMode, mathCmd, cmdLvl := m.Doc.MathMode, m.Doc.MathRendererCmd, m.Doc.CommandLevel
+		m.Doc = NewLogDocument(m.Palette, m.docWidth())
+		m.Doc.MathMode = mathMode
+		m.Doc.MathRendererCmd = mathCmd
+		m.Doc.CommandLevel = cmdLvl
+		m.Doc.ExpandAll = cmdLvl == CommandsExpanded
 		m.appendWelcomeBanner()
 		m.Doc.AppendNotice("Rewound conversation to selected turn.", true)
 	}

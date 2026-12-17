@@ -233,11 +233,21 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 	if boxW < 44 {
 		boxW = 44
 	}
-	// Border (2) + Padding(1, 2) (4) = 6 columns of horizontal chrome.
-	innerW := boxW - 6
+	// Left bar (1) + 2 left pad + 2 right pad = 5 columns of horizontal chrome.
+	innerW := boxW - 5
 	if innerW < 24 {
 		innerW = 24
 	}
+
+	bandBG := lipgloss.Color(p.Band)
+	mText := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Text))
+	mDim := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Dim))
+	mRule := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Rule))
+	mAccent := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Accent)).Bold(true)
+	mCode := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Code)).Bold(true)
+	mOK := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.OK))
+	mBoldDim := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Dim)).Bold(true)
+	mCursor := lipgloss.NewStyle().Background(lipgloss.Color(p.Text)).Foreground(bandBG)
 
 	var lines []string
 	if m.Kind == ModalSelect {
@@ -246,25 +256,25 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 		if totalItems > 0 {
 			counter = fmt.Sprintf("%d/%d", curItem, totalItems)
 		}
-		titlePart := StyleFGBold(p.Accent).Render(xansi.Truncate(m.Title, innerW-len(counter)-2, "…"))
+		titlePart := mAccent.Render(xansi.Truncate(m.Title, innerW-len(counter)-2, "…"))
 		if counter != "" {
-			cntStr := StyleFG(p.Dim).Render(counter)
+			cntStr := mDim.Render(counter)
 			gap := innerW - xansi.StringWidth(titlePart) - xansi.StringWidth(cntStr)
 			if gap < 1 {
 				gap = 1
 			}
-			lines = append(lines, titlePart+strings.Repeat(" ", gap)+cntStr)
+			lines = append(lines, titlePart+mText.Render(strings.Repeat(" ", gap))+cntStr)
 		} else {
 			lines = append(lines, titlePart)
 		}
 		if m.Subtitle != "" {
-			lines = append(lines, StyleFG(p.Dim).Render(xansi.Truncate(m.Subtitle, innerW, "…")))
+			lines = append(lines, mDim.Render(xansi.Truncate(m.Subtitle, innerW, "…")))
 		}
 	} else {
-		lines = append(lines, StyleFGBold(p.Accent).Render(m.Title))
+		lines = append(lines, mAccent.Render(m.Title))
 		if m.Subtitle != "" {
 			for _, wl := range WrapText(m.Subtitle, innerW) {
-				lines = append(lines, StyleFG(p.Dim).Render(wl))
+				lines = append(lines, mDim.Render(wl))
 			}
 		}
 	}
@@ -273,10 +283,10 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 	case ModalSelect:
 		if m.CustomMode {
 			lines = append(lines, "")
-			lines = append(lines, StyleFG(p.Dim).Render("Enter custom value:"))
-			lines = append(lines, StyleFG(p.Text).Render("> "+m.Input)+lipgloss.NewStyle().Reverse(true).Render(" "))
+			lines = append(lines, mDim.Render("Enter custom value:"))
+			lines = append(lines, mText.Render("> "+m.Input)+mCursor.Render(" "))
 			lines = append(lines, "")
-			lines = append(lines, StyleFG(p.Dim).Render("Enter confirm · Esc back"))
+			lines = append(lines, mDim.Render("Enter confirm · Esc back"))
 			break
 		}
 		if m.Filterable {
@@ -287,11 +297,11 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 				placeholder = true
 			}
 			flt = xansi.Truncate(flt, maxInt(8, innerW-8), "…")
-			valStyle := StyleFG(p.Text)
+			valStyle := mText
 			if placeholder {
-				valStyle = StyleFG(p.Dim)
+				valStyle = mDim
 			}
-			lines = append(lines, StyleFG(p.Rule).Render("Filter: ")+valStyle.Render(flt))
+			lines = append(lines, mRule.Render("Filter: ")+valStyle.Render(flt))
 		}
 		lines = append(lines, "")
 		maxRows := height - 15
@@ -306,7 +316,7 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 		}
 		emittedRows := 0
 		if len(m.Filtered) == 0 {
-			lines = append(lines, StyleFG(p.Dim).Render("  No matching options."))
+			lines = append(lines, mDim.Render("  No matching options."))
 			emittedRows = 1
 		} else {
 			start := 0
@@ -320,17 +330,17 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 			for i := start; i < end; i++ {
 				opt := m.Filtered[i]
 				if opt.Header {
-					leftHdr := StyleFGBold(p.Dim).Render(xansi.Truncate(opt.Label, innerW-len(opt.Tag)-2, "…"))
+					leftHdr := mBoldDim.Render(xansi.Truncate(opt.Label, innerW-len(opt.Tag)-2, "…"))
 					if opt.Tag != "" {
-						rightHdr := StyleFG(p.OK).Render(opt.Tag)
+						rightHdr := mOK.Render(opt.Tag)
 						if strings.Contains(opt.Tag, "not") {
-							rightHdr = StyleFG(p.Dim).Render(opt.Tag)
+							rightHdr = mDim.Render(opt.Tag)
 						}
 						gap := innerW - xansi.StringWidth(leftHdr) - xansi.StringWidth(rightHdr)
 						if gap < 1 {
 							gap = 1
 						}
-						lines = append(lines, leftHdr+strings.Repeat(" ", gap)+rightHdr)
+						lines = append(lines, leftHdr+mText.Render(strings.Repeat(" ", gap))+rightHdr)
 					} else {
 						lines = append(lines, leftHdr)
 					}
@@ -338,11 +348,11 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 					continue
 				}
 				sel := i == m.Cursor
-				prefix := "  "
-				lblStyle := StyleFG(p.Text)
+				prefix := mText.Render("  ")
+				lblStyle := mText
 				if sel {
-					prefix = StyleFGBold(p.Accent).Render("▸ ")
-					lblStyle = StyleFGBold(p.Accent)
+					prefix = mAccent.Render("▸ ")
+					lblStyle = mAccent
 				}
 				rightCol := opt.Right
 				if rightCol == "" && opt.Detail != "" && !m.ShowDetailStrip {
@@ -352,13 +362,13 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 				rightW := 0
 				if rightCol != "" {
 					rightCol = xansi.Truncate(rightCol, maxInt(8, innerW/2), "…")
-					rightStyled = StyleFG(p.Dim).Render(rightCol)
+					rightStyled = mDim.Render(rightCol)
 					rightW = xansi.StringWidth(rightCol) + 2
 				}
 				tagStr := ""
 				tagW := 0
 				if opt.Tag != "" {
-					tagStr = " " + StyleFG(p.OK).Render("["+opt.Tag+"]")
+					tagStr = mText.Render(" ") + mOK.Render("["+opt.Tag+"]")
 					tagW = len(opt.Tag) + 3
 				}
 				maxLabelW := innerW - 2 - rightW - tagW
@@ -372,7 +382,7 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 					if gap < 1 {
 						gap = 1
 					}
-					lines = append(lines, leftRendered+strings.Repeat(" ", gap)+rightStyled)
+					lines = append(lines, leftRendered+mText.Render(strings.Repeat(" ", gap))+rightStyled)
 				} else {
 					lines = append(lines, leftRendered)
 				}
@@ -384,14 +394,14 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 			emittedRows++
 		}
 		if m.ShowDetailStrip {
-			lines = append(lines, StyleFG(p.Rule).Render(strings.Repeat("─", innerW)))
+			lines = append(lines, mRule.Render(strings.Repeat("─", innerW)))
 			var detLine string
 			if m.Cursor >= 0 && m.Cursor < len(m.Filtered) && !m.Filtered[m.Cursor].Header {
 				det := m.Filtered[m.Cursor].FooterDetail
 				if det == "" {
 					det = m.Filtered[m.Cursor].Detail
 				}
-				detLine = StyleFG(p.Dim).Render(xansi.Truncate(det, innerW, "…"))
+				detLine = mDim.Render(xansi.Truncate(det, innerW, "…"))
 			}
 			lines = append(lines, detLine)
 		} else {
@@ -407,7 +417,7 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 			}
 		}
 		if len(hintParts) > 0 {
-			lines = append(lines, StyleFG(p.Dim).Render(xansi.Truncate(strings.Join(hintParts, " · "), innerW, "…")))
+			lines = append(lines, mDim.Render(xansi.Truncate(strings.Join(hintParts, " · "), innerW, "…")))
 		} else {
 			lines = append(lines, "")
 		}
@@ -416,22 +426,22 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 		if m.Body != "" {
 			lines = append(lines, "")
 			for _, wl := range WrapText(m.Body, innerW) {
-				lines = append(lines, StyleFG(p.Text).Render(wl))
+				lines = append(lines, mText.Render(wl))
 			}
 		}
 		lines = append(lines, "")
 		yesBtn := "[ " + m.YesLabel + " ]"
 		noBtn := "[ " + m.NoLabel + " ]"
 		if m.YesFocused {
-			yesBtn = lipgloss.NewStyle().Background(lipgloss.Color(p.Accent)).Foreground(lipgloss.Color(p.Band)).Bold(true).Render(yesBtn)
-			noBtn = StyleFG(p.Dim).Render(noBtn)
+			yesBtn = lipgloss.NewStyle().Background(lipgloss.Color(p.Accent)).Foreground(bandBG).Bold(true).Render(yesBtn)
+			noBtn = mDim.Render(noBtn)
 		} else {
-			yesBtn = StyleFG(p.Dim).Render(yesBtn)
-			noBtn = lipgloss.NewStyle().Background(lipgloss.Color(p.Err)).Foreground(lipgloss.Color(p.Band)).Bold(true).Render(noBtn)
+			yesBtn = mDim.Render(yesBtn)
+			noBtn = lipgloss.NewStyle().Background(lipgloss.Color(p.Err)).Foreground(bandBG).Bold(true).Render(noBtn)
 		}
-		lines = append(lines, yesBtn+"   "+noBtn)
+		lines = append(lines, yesBtn+mText.Render("   ")+noBtn)
 		lines = append(lines, "")
-		lines = append(lines, StyleFG(p.Dim).Render("←/→ or y/n · Enter confirm · Esc cancel"))
+		lines = append(lines, mDim.Render("←/→ or y/n · Enter confirm · Esc cancel"))
 
 	case ModalAsk, ModalSecret:
 		lines = append(lines, "")
@@ -439,16 +449,16 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 		if m.Masked {
 			shown = strings.Repeat("•", len([]rune(m.Input)))
 		}
-		lines = append(lines, StyleFG(p.Text).Render("> "+shown)+lipgloss.NewStyle().Reverse(true).Render(" "))
+		lines = append(lines, mText.Render("> "+shown)+mCursor.Render(" "))
 		lines = append(lines, "")
-		lines = append(lines, StyleFG(p.Dim).Render("Enter submit · Esc cancel"))
+		lines = append(lines, mDim.Render("Enter submit · Esc cancel"))
 
 	case ModalWait:
 		spinner := []string{"◇", "◈", "◆", "◈"}
 		glyph := spinner[m.WaitFrame%len(spinner)]
 		el := FormatDuration(time.Since(m.WaitStarted))
 		lines = append(lines, "")
-		lines = append(lines, StyleFGBold(p.Accent).Render(glyph+" Running… ")+StyleFG(p.Dim).Render(el))
+		lines = append(lines, mAccent.Render(glyph+" Running… ")+mDim.Render(el))
 		maxTail := 8
 		if m.WaitExpand {
 			maxTail = 24
@@ -461,24 +471,27 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 			lines = append(lines, "")
 			for _, l := range tail {
 				for _, wl := range WrapText(l, innerW) {
-					lines = append(lines, StyleFG(p.Dim).Render(wl))
+					lines = append(lines, mDim.Render(wl))
 				}
 			}
 		}
 		lines = append(lines, "")
-		lines = append(lines, StyleFG(p.Dim).Render("Ctrl-O expand output · Esc cancel"))
+		lines = append(lines, mDim.Render("Ctrl-O expand output · Esc cancel"))
 
 	case ModalHelp:
 		lines = append(lines, "")
 		shortcuts := [][2]string{
 			{"Enter", "Send message / queue while busy"},
 			{"Ctrl-J / Alt-Enter", "Insert newline in composer"},
+			{"Ctrl-P", "Open command palette"},
 			{"!cmd / !!cmd", "Run shell command (! shares output; !! private)"},
 			{"@file", "Fuzzy-complete workspace file path"},
-			{"/command", "Run slash command or skill"},
+			{"/command", "Run slash command or skill (/width, /theme, …)"},
+			{"Click command", "Expand / collapse that command block"},
+			{"Ctrl-O", "Expand / fold all command & tool outputs"},
+			{"Ctrl-End", "Jump back to live bottom output"},
 			{"Ctrl-V", "Paste image from clipboard"},
 			{"Ctrl-G", "Edit draft in $EDITOR"},
-			{"Ctrl-O", "Expand / fold command & tool outputs"},
 			{"Ctrl-F", "Search transcript (Enter next, Esc close)"},
 			{"Ctrl-R", "Reverse search input history"},
 			{"Alt+↑ / Alt+↓", "Jump between user messages"},
@@ -488,18 +501,33 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 			{"?", "Toggle this shortcut sheet"},
 		}
 		for _, pair := range shortcuts {
-			lines = append(lines, fmt.Sprintf("  %s  %s", StyleFGBold(p.Code).Render(fmt.Sprintf("%-18s", pair[0])), StyleFG(p.Text).Render(pair[1])))
+			lines = append(lines, mText.Render("  ")+mCode.Render(fmt.Sprintf("%-18s", pair[0]))+mText.Render("  "+pair[1]))
 		}
 		lines = append(lines, "")
-		lines = append(lines, StyleFG(p.Dim).Render("Press Esc or ? to close"))
+		lines = append(lines, mDim.Render("Press Esc or ? to close"))
 	}
 
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color(p.Accent)).
-		Padding(1, 2).
-		Width(boxW).
-		Render(strings.Join(lines, "\n"))
+	barFG := lipgloss.Color(p.Accent)
+	topRow := lipgloss.NewStyle().Foreground(barFG).Render("▖") + lipgloss.NewStyle().Foreground(bandBG).Render(strings.Repeat("▄", boxW-1))
+	midBar := lipgloss.NewStyle().Background(bandBG).Foreground(barFG).Render("▌")
+	botRow := lipgloss.NewStyle().Foreground(barFG).Render("▘") + lipgloss.NewStyle().Foreground(bandBG).Render(strings.Repeat("▀", boxW-1))
+
+	cardRows := make([]string, 0, len(lines)+2)
+	cardRows = append(cardRows, topRow)
+	for _, ln := range lines {
+		lnW := xansi.StringWidth(ln)
+		if lnW > innerW {
+			ln = xansi.Truncate(ln, innerW, "…")
+			lnW = xansi.StringWidth(ln)
+		}
+		fill := innerW + 2 - lnW // 2 right padding cols inside boxW-1
+		if fill < 0 {
+			fill = 0
+		}
+		cardRows = append(cardRows, midBar+mText.Render("  ")+ln+mText.Render(strings.Repeat(" ", fill)))
+	}
+	cardRows = append(cardRows, botRow)
+	box := strings.Join(cardRows, "\n")
 	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
 }
 
