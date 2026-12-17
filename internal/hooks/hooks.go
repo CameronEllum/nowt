@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/session"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
 )
 
 const (
@@ -64,7 +64,7 @@ func parseHooks(raw any) []HookSpec {
 	return out
 }
 
-// RunEvent executes configured hooks for event from ~/.freehand/config.json.
+// RunEvent executes configured hooks for event from ~/.nowt/config.json.
 // When blocking=true (pre_bash), a non-zero exit/timeout/error returns a non-empty block reason.
 func RunEvent(event string, payload map[string]any, cwd string, blocking bool) string {
 	settings := session.LoadSettings()

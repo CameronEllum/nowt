@@ -441,7 +441,7 @@ main:has(#log > .welcome) #dock { margin-bottom: auto; }
 .math .m-boxed { border: 1px solid currentColor; padding: .25em .4em; }
 .math .m-textbf { font-weight: bold; } .math .m-textit { font-style: italic; }
 .math .m-mathrm mi, .math .m-mathsf mi, .math .m-mathtt mi { font-style: normal; }
-.math .m-mathbf, .math .m-boldsymbol, .math .m-bm { font-weight: bold; }
+.math .m-mathbf, .math .m-boldsymbol, .math .m-bm, .math .m-pmb { font-weight: bold; }
 .math .m-mathbf mi { font-style: normal; }
 .math .m-mathsf { font-family: var(--sans); }
 .math .m-mathtt { font-family: var(--mono); }

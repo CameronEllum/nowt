@@ -11,17 +11,17 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/assets"
-	"freehand/internal/models"
-	"freehand/internal/platform"
-	fhruntime "freehand/internal/runtime"
+	"nowt/internal/assets"
+	"nowt/internal/models"
+	"nowt/internal/platform"
+	fhruntime "nowt/internal/runtime"
 )
 
 const TrashedAtSentinel = ".trashed-at"
 
-func SessionsDir() string   { return filepath.Join(platform.FreehandHome(), "sessions") }
-func WorkspacesDir() string { return filepath.Join(platform.FreehandHome(), "workspaces") }
-func TrashDir() string      { return filepath.Join(platform.FreehandHome(), "trash") }
+func SessionsDir() string   { return filepath.Join(platform.NowtHome(), "sessions") }
+func WorkspacesDir() string { return filepath.Join(platform.NowtHome(), "workspaces") }
+func TrashDir() string      { return filepath.Join(platform.NowtHome(), "trash") }
 
 // CreateOptions configures a new session directory.
 type CreateOptions struct {
@@ -191,7 +191,7 @@ func LoadModelsCache() map[string]any {
 		}
 		return map[string]any{"models": modsMap, "efforts": effMap}
 	}
-	raw, err := os.ReadFile(filepath.Join(platform.FreehandHome(), "models.json"))
+	raw, err := os.ReadFile(filepath.Join(platform.NowtHome(), "models.json"))
 	if err != nil {
 		return nil
 	}
@@ -237,7 +237,7 @@ func FitEffort(effort string, offered []string) string {
 	return models.FitEffort(effort, offered)
 }
 
-// Create provisions a new session directory under $FREEHAND_HOME/sessions/<id>/.
+// Create provisions a new session directory under $NOWT_HOME/sessions/<id>/.
 func Create(opts CreateOptions) (string, error) {
 	var randBuf [3]byte
 	_, _ = rand.Read(randBuf[:])
@@ -350,7 +350,7 @@ func Info(sessDir string) map[string]any {
 	return info
 }
 
-// AllSessions returns all sessions under $FREEHAND_HOME/sessions sorted newest-first by updated/asked.
+// AllSessions returns all sessions under $NOWT_HOME/sessions sorted newest-first by updated/asked.
 func AllSessions() []map[string]any {
 	root := SessionsDir()
 	entries, err := os.ReadDir(root)
@@ -411,7 +411,7 @@ func SetTitle(sessDir, title string) error {
 	return AtomicWriteJSON(p, data)
 }
 
-// Trash moves a session directory to $FREEHAND_HOME/trash/<id>, refusing if active in another process.
+// Trash moves a session directory to $NOWT_HOME/trash/<id>, refusing if active in another process.
 func Trash(sessDir string) error {
 	lockPath := filepath.Join(sessDir, ".state", "session.lock")
 	l, err := platform.LockFile(lockPath, false, true)
@@ -432,7 +432,7 @@ func Trash(sessDir string) error {
 	return os.Rename(sessDir, target)
 }
 
-// FindByPrefix resolves a session ID prefix in $FREEHAND_HOME/sessions.
+// FindByPrefix resolves a session ID prefix in $NOWT_HOME/sessions.
 func FindByPrefix(prefix string) (string, error) {
 	all := AllSessions()
 	var matches []string

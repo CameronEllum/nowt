@@ -6,13 +6,13 @@ import (
 	"path/filepath"
 	"sync"
 
-	"freehand/internal/platform"
+	"nowt/internal/platform"
 )
 
 var uiStateMu sync.Mutex
 
 func stateFilePath() string {
-	return filepath.Join(platform.FreehandHome(), "ui.json")
+	return filepath.Join(platform.NowtHome(), "ui.json")
 }
 
 // ReadUIState returns the persisted workbench UI state dictionary.

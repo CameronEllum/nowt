@@ -12,7 +12,7 @@ import (
 
 func TestACPInitializeNewAndPrompt(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("NOWT_HOME", home)
 	t.Setenv("ACP_TEST_KEY", "sk-acp")
 
 	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

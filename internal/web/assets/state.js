@@ -2,13 +2,13 @@
 (() => {
   const nativeGet = Storage.prototype.getItem, nativeSet = Storage.prototype.setItem;
   const nativeRemove = Storage.prototype.removeItem;
-  const known = (key) => key.startsWith("freehand.") || ["folded", "next", "noside"].includes(key);
-  const dictionary = new Set(["freehand.drafts", "freehand.draftImages", "freehand.draftFiles", "freehand.seen"]);
-  const saved = window.freehandSavedState || {};
+  const known = (key) => key.startsWith("nowt.") || ["folded", "next", "noside"].includes(key);
+  const dictionary = new Set(["nowt.drafts", "nowt.draftImages", "nowt.draftFiles", "nowt.seen"]);
+  const saved = window.nowtSavedState || {};
   const values = { ...saved };
   let pending = {}, timer = 0, flight = null, sending = null, lastError = "", seq = 0;
   const client = crypto.randomUUID();
-  const report = () => window.dispatchEvent(new CustomEvent("freehand-storage", { detail: lastError }));
+  const report = () => window.dispatchEvent(new CustomEvent("nowt-storage", { detail: lastError }));
   const enqueue = (key, value, old) => {
     if (!known(key) || old === value) return;
     if (dictionary.has(key)) {
@@ -22,7 +22,7 @@
         pending[key] = delta;
       } catch { pending[key] = value; }
     } else pending[key] = value;
-    window.freehandDesktop?.saveUIState?.({ [key]: pending[key] }).catch(() => {
+    window.nowtDesktop?.saveUIState?.({ [key]: pending[key] }).catch(() => {
       lastError = "Desktop recovery backup could not be saved. Check disk space."; report();
     });
     clearTimeout(timer);
@@ -52,12 +52,12 @@
       try {
         const body = JSON.stringify({ changes, client, seq: sent });
         const response = await fetch("/api/workbench/state", { method: "POST",
-          headers: { "Content-Type": "application/json", ...window.freehandAuthHeaders() }, body,
+          headers: { "Content-Type": "application/json", ...window.nowtAuthHeaders() }, body,
           signal: abort.signal,
           // keepalive has a shared byte quota, not a JavaScript character limit (notably for Chinese drafts).
           keepalive: leaving === true && new Blob([body]).size < 50000 });
         if (!response.ok) throw new Error((await response.json()).error || "Draft storage unavailable");
-        await window.freehandDesktop?.ackUIState?.(changes);
+        await window.nowtDesktop?.ackUIState?.(changes);
         if (sent === seq) lastError = "";
       } catch (error) {
         // A pagehide save supersedes the older one; its late failure must not resurrect stale drafts or warnings.
@@ -114,5 +114,5 @@
   document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
   addEventListener("online", () => flush());
   setInterval(() => { if (lastError) flush(); }, 5000);
-  window.freehandStorage = { flush, get error() { return lastError; } };
+  window.nowtStorage = { flush, get error() { return lastError; } };
 })();

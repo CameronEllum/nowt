@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/platform"
+	"nowt/internal/platform"
 )
 
 const (
@@ -52,16 +52,16 @@ type PluginAccountSection struct {
 	Accounts map[string]*Credential `json:"accounts,omitempty"`
 }
 
-// Store manages $FREEHAND_HOME/auth.json and $FREEHAND_HOME/host_id with cross-process locking.
+// Store manages $NOWT_HOME/auth.json and $NOWT_HOME/host_id with cross-process locking.
 type Store struct {
 	Root string
 	Path string
 }
 
-// NewStore creates a Store rooted at root (defaults to platform.FreehandHome()).
+// NewStore creates a Store rooted at root (defaults to platform.NowtHome()).
 func NewStore(root string) *Store {
 	if root == "" {
-		root = platform.FreehandHome()
+		root = platform.NowtHome()
 	}
 	return &Store{
 		Root: root,

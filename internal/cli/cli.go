@@ -15,14 +15,14 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/acp"
-	"freehand/internal/auth"
-	"freehand/internal/export"
-	"freehand/internal/mcp"
-	"freehand/internal/platform"
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/session"
-	"freehand/internal/stats"
+	"nowt/internal/acp"
+	"nowt/internal/auth"
+	"nowt/internal/export"
+	"nowt/internal/mcp"
+	"nowt/internal/platform"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
+	"nowt/internal/stats"
 	"golang.org/x/term"
 )
 
@@ -38,7 +38,9 @@ type RunOptions struct {
 	HasPrint     bool
 	JSONOutput   bool
 	Continue     bool
-	Resume       string
+	// ContinueExplicit is set when -c/--continue was named: only then is a missing session an error.
+	ContinueExplicit bool
+	Resume           string
 	HasResume    bool
 	Fork         bool
 	Model        string
@@ -61,7 +63,7 @@ var subcommands = map[string]bool{
 func Main(args []string) int {
 	for _, a := range args {
 		if a == "--version" {
-			fmt.Printf("freehand %s\n", fhruntime.Version)
+			fmt.Printf("nowt %s\n", fhruntime.Version)
 			return 0
 		}
 		if a == "-h" || a == "--help" {
@@ -109,6 +111,7 @@ func Main(args []string) int {
 }
 
 func parseTopLevel(args []string) (opts RunOptions, subcmd string, subArgs []string, showHelp bool, err error) {
+	opts.Continue = true
 	i := 0
 	for i < len(args) {
 		a := args[i]
@@ -139,6 +142,10 @@ func parseTopLevel(args []string) (opts RunOptions, subcmd string, subArgs []str
 			i++
 		case "-c", "--continue":
 			opts.Continue = true
+			opts.ContinueExplicit = true
+			i++
+		case "--no-continue":
+			opts.Continue = false
 			i++
 		case "--resume":
 			opts.HasResume = true
@@ -286,12 +293,12 @@ func dispatchSubcommand(cmd string, args []string, top RunOptions) int {
 }
 
 func printHelp() {
-	fmt.Print(`FreeHand — Minimalist AI Coding Agent Harness (Go port, Linux + Windows)
+	fmt.Print(`Nowt — Minimalist AI Coding Agent Harness (Go port, Linux + Windows)
 
 Usage:
-  freehand [options] [MESSAGE]
-  freehand -p TASK [--json] [options]
-  freehand <command> [args]
+  nowt [options] [MESSAGE]
+  nowt -p TASK [--json] [options]
+  nowt <command> [args]
 
 Commands:
   login [service|plugin]   Sign in with ChatGPT, an OAuth plugin, or save an API key
@@ -304,8 +311,8 @@ Commands:
   skills                   List discovered skills in the current directory
   mcp [list|add|remove|tools|call] Interact with configured MCP servers
   acp                      Run ACP v1 JSON-RPC server over stdio
-  web [--port N]           Start the FreeHand Web Workbench
-  stats [--days N]         Show token usage across FreeHand, Codex, and Claude Code
+  web [--port N]           Start the Nowt Web Workbench
+  stats [--days N]         Show token usage across Nowt, Codex, and Claude Code
   doctor                   Run offline environment and security checks
   gc [--days N] [--dry-run] Reclaim old trash, traces, outputs, and snapshots
   check [service]          Run live end-to-end provider checks
@@ -313,7 +320,8 @@ Commands:
 Options:
   -p, --print TASK         Headless single-task mode ('-' reads stdin)
       --json               Emit NDJSON events in headless mode
-  -c, --continue           Continue the most recent session here
+  -c, --continue           Continue the most recent session here (default)
+      --no-continue        Start a new session instead of continuing
       --resume [ID]        Resume session by ID prefix
       --fork               Fork the resumed session before opening
       --model NAME         Override model
@@ -387,7 +395,7 @@ func cmdLogin(args []string) int {
 		if plug, ok := reg.Get(service); ok && service != "openai" && service != "anthropic" {
 			info := plug.Info()
 			if info.Name == "copilot" && !allowPlaintext {
-				fmt.Print("GitHub Copilot stores an OAuth token in plaintext under ~/.freehand/auth.json. Continue? [y/N]: ")
+				fmt.Print("GitHub Copilot stores an OAuth token in plaintext under ~/.nowt/auth.json. Continue? [y/N]: ")
 				ans, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 				ans = strings.ToLower(strings.TrimSpace(ans))
 				if ans != "y" && ans != "yes" {
@@ -653,7 +661,7 @@ func cmdSessions(args []string) int {
 			content = export.ExportMarkdown(dir)
 		}
 		if outPath == "" {
-			outPath = fmt.Sprintf("freehand-%s.%s", filepath.Base(dir), ext)
+			outPath = fmt.Sprintf("nowt-%s.%s", filepath.Base(dir), ext)
 		}
 		if err := os.WriteFile(outPath, []byte(content), 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -1053,6 +1061,6 @@ func cmdUpdate() int {
 			return 0
 		}
 	}
-	fmt.Println("Update by rebuilding or fetching the latest release binary from github.com/microsoft/FreeHand.")
+	fmt.Println("Update by rebuilding or fetching the latest release binary from github.com/microsoft/Nowt.")
 	return 0
 }

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"freehand/internal/platform"
+	"nowt/internal/platform"
 )
 
 type GitFlowError struct {
@@ -332,7 +332,7 @@ func NewWorktree(projectRoot, branch, base string) (string, error) {
 	if len(safe) > 60 {
 		safe = safe[:60]
 	}
-	target := filepath.Join(platform.FreehandHome(), "worktrees", filepath.Base(projectRoot), safe+"-"+hex.EncodeToString(rnd[:]))
+	target := filepath.Join(platform.NowtHome(), "worktrees", filepath.Base(projectRoot), safe+"-"+hex.EncodeToString(rnd[:]))
 	_ = platform.EnsurePrivateDir(filepath.Dir(target))
 	args := []string{"worktree", "add", "-b", branch, target}
 	if base != "" {

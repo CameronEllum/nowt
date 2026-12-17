@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/platform"
+	"nowt/internal/platform"
 	"gopkg.in/yaml.v3"
 )
 
@@ -47,7 +47,7 @@ type ProviderCatalog struct {
 	Models   []ModelEntry `yaml:"models" json:"models"`
 }
 
-// Catalog is the root structure saved to $FREEHAND_HOME/models.yaml.
+// Catalog is the root structure saved to $NOWT_HOME/models.yaml.
 type Catalog struct {
 	Version   int                         `yaml:"version" json:"version"`
 	UpdatedAt string                      `yaml:"updated_at,omitempty" json:"updated_at,omitempty"`
@@ -55,9 +55,9 @@ type Catalog struct {
 	Providers map[string]*ProviderCatalog `yaml:"providers" json:"providers"`
 }
 
-// CatalogPath returns the location of the YAML model catalog ($FREEHAND_HOME/models.yaml).
+// CatalogPath returns the location of the YAML model catalog ($NOWT_HOME/models.yaml).
 func CatalogPath() string {
-	return filepath.Join(platform.FreehandHome(), "models.yaml")
+	return filepath.Join(platform.NowtHome(), "models.yaml")
 }
 
 // NewCatalog initializes an empty Catalog.
@@ -158,7 +158,7 @@ func FetchModelsDev(ctx context.Context, apiURL string) (*Catalog, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "freehand-harness/0.1.5")
+	req.Header.Set("User-Agent", "nowt-harness/0.1.5")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

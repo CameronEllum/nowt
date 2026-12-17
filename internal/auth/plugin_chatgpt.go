@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/platform"
+	"nowt/internal/platform"
 )
 
 const (
@@ -19,12 +19,12 @@ const (
 	ChatGPTScope           = "openid profile email offline_access resource.invoke " + ChatGPTPlanScope
 	ChatGPTCallbackPath    = "/auth/callback"
 	ChatGPTDefaultPort     = 1455
-	ChatGPTAgentName       = "Freehand"
+	ChatGPTAgentName       = "Nowt"
 )
 
-// ChatGPTAuthBase returns $FREEHAND_AUTH_BASE or https://auth.openai.com.
+// ChatGPTAuthBase returns $NOWT_AUTH_BASE or https://auth.openai.com.
 func ChatGPTAuthBase() string {
-	return strings.TrimRight(envOrDefault("FREEHAND_AUTH_BASE", "https://auth.openai.com"), "/")
+	return strings.TrimRight(envOrDefault("NOWT_AUTH_BASE", "https://auth.openai.com"), "/")
 }
 
 // ChatGPTPlugin implements OpenAI's documented "Sign in with ChatGPT" dynamic OAuth PKCE flow.
@@ -36,7 +36,7 @@ type ChatGPTPlugin struct {
 func NewChatGPTPlugin() *ChatGPTPlugin {
 	return &ChatGPTPlugin{
 		Client:    &http.Client{Timeout: 60 * time.Second},
-		UserAgent: "freehand",
+		UserAgent: "nowt",
 	}
 }
 
@@ -100,7 +100,7 @@ func (p *ChatGPTPlugin) CheckIDToken(idToken, clientID, nonce string) (map[strin
 func (p *ChatGPTPlugin) Token(ctx context.Context, store *Store, forceRefresh bool) (*Credential, error) {
 	acct := store.ActiveChatGPT()
 	if acct == nil || jsonString(acct["refresh_token"]) == "" {
-		return nil, &NeedLoginError{Message: "not signed in with ChatGPT; run `freehand login`"}
+		return nil, &NeedLoginError{Message: "not signed in with ChatGPT; run `nowt login`"}
 	}
 	now := float64(time.Now().UnixNano()) / 1e9
 	if !forceRefresh && jsonFloat(acct["expires_at"])-RefreshMarginS > now {
@@ -119,7 +119,7 @@ func (p *ChatGPTPlugin) Token(ctx context.Context, store *Store, forceRefresh bo
 			lockedAcct = data.Accounts[*data.Active]
 		}
 		if lockedAcct == nil || jsonString(lockedAcct["refresh_token"]) == "" {
-			return &NeedLoginError{Message: "not signed in with ChatGPT; run `freehand login`"}
+			return &NeedLoginError{Message: "not signed in with ChatGPT; run `nowt login`"}
 		}
 		now = float64(time.Now().UnixNano()) / 1e9
 		fresh := jsonFloat(lockedAcct["expires_at"])-RefreshMarginS > now
@@ -138,7 +138,7 @@ func (p *ChatGPTPlugin) Token(ctx context.Context, store *Store, forceRefresh bo
 			if status >= 400 && TerminalRefreshErrors[code] {
 				clearChatGPTTokens(lockedAcct)
 				_ = store.Save(data)
-				return &NeedLoginError{Message: fmt.Sprintf("the ChatGPT sign-in is no longer valid (%s); run `freehand login`", code)}
+				return &NeedLoginError{Message: fmt.Sprintf("the ChatGPT sign-in is no longer valid (%s); run `nowt login`", code)}
 			}
 			if status >= 400 {
 				if code == "" {
@@ -263,7 +263,7 @@ func (p *ChatGPTPlugin) Login(ctx context.Context, store *Store, opts LoginOptio
 		if code == "" {
 			code = "no error code"
 		}
-		return nil, false, &AuthError{Message: fmt.Sprintf("code exchange failed (HTTP %d, %s); run `freehand login` again", status, code)}
+		return nil, false, &AuthError{Message: fmt.Sprintf("code exchange failed (HTTP %d, %s); run `nowt login` again", status, code)}
 	}
 	idToken := jsonString(tok["id_token"])
 	if idToken == "" {
@@ -275,7 +275,7 @@ func (p *ChatGPTPlugin) Login(ctx context.Context, store *Store, opts LoginOptio
 	}
 	sub := jsonString(claims["sub"])
 	if reauth && jsonString(existing["subject"]) != "" && sub != jsonString(existing["subject"]) {
-		return nil, false, &AuthError{Message: "signed in as a different account; use `freehand login --new-account` to add it"}
+		return nil, false, &AuthError{Message: "signed in as a different account; use `nowt login --new-account` to add it"}
 	}
 
 	var firstSignIn bool
@@ -446,7 +446,7 @@ func ListOpenAIModels(ctx context.Context, client *http.Client, token, apiBase s
 	if apiBase == "" {
 		apiBase = ChatGPTResource
 	}
-	data, _, err := GetJSON(ctx, client, strings.TrimRight(apiBase, "/")+"/models", token, "freehand")
+	data, _, err := GetJSON(ctx, client, strings.TrimRight(apiBase, "/")+"/models", token, "nowt")
 	if err != nil {
 		return nil, err
 	}

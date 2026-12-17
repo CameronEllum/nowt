@@ -16,15 +16,15 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/platform"
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/server"
+	"nowt/internal/platform"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/server"
 )
 
 const StartTimeout = 45 * time.Second
 
 func IdleDuration() time.Duration {
-	if raw := os.Getenv("FREEHAND_WEB_IDLE_S"); raw != "" {
+	if raw := os.Getenv("NOWT_WEB_IDLE_S"); raw != "" {
 		if f, err := strconv.ParseFloat(raw, 64); err == nil && f > 0 {
 			return time.Duration(f * float64(time.Second))
 		}
@@ -33,11 +33,11 @@ func IdleDuration() time.Duration {
 }
 
 func StatePath() string {
-	return filepath.Join(platform.FreehandHome(), "web.json")
+	return filepath.Join(platform.NowtHome(), "web.json")
 }
 
 func BuildID() string {
-	if b := os.Getenv("FREEHAND_WEB_BUILD"); b != "" {
+	if b := os.Getenv("NOWT_WEB_BUILD"); b != "" {
 		return b
 	}
 	exe, err := os.Executable()
@@ -121,7 +121,7 @@ func Ensure(cwd string) (map[string]any, error) {
 		}
 	}
 
-	home := platform.FreehandHome()
+	home := platform.NowtHome()
 	logPath := filepath.Join(home, "web.log")
 	if info, err := os.Stat(logPath); err == nil && info.Size() > 5_000_000 {
 		_ = os.Rename(logPath, filepath.Join(home, "web.log.1"))
@@ -208,7 +208,7 @@ func ServeBackground(cwd string) int {
 	return 0
 }
 
-// RunWebCLI implements `freehand web`.
+// RunWebCLI implements `nowt web`.
 func RunWebCLI(args []string) int {
 	port := 0
 	noOpen := false
@@ -265,7 +265,7 @@ func RunWebCLI(args []string) int {
 		b, _ := json.Marshal(map[string]any{"url": srv.URL})
 		fmt.Println(string(b))
 	} else {
-		fmt.Printf("Freehand Web Workbench: %s\n", srv.URL)
+		fmt.Printf("Nowt Web Workbench: %s\n", srv.URL)
 	}
 	if !noOpen {
 		_ = platform.OpenBrowser(srv.URL)

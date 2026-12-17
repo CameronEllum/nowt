@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/platform"
-	"freehand/internal/session"
+	"nowt/internal/platform"
+	"nowt/internal/session"
 )
 
 func cmdGC(args []string) int {
@@ -30,7 +30,7 @@ func cmdGC(args []string) int {
 		days = 1
 	}
 	cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
-	home := platform.FreehandHome()
+	home := platform.NowtHome()
 	removed := 0
 
 	// 1. Expired trash entries via .trashed-at mtime

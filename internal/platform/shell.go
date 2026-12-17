@@ -17,7 +17,7 @@ const (
 	ShellCmd        ShellKind = "cmd"
 )
 
-// ShellSpec describes the single shell tool configured for FreeHand.
+// ShellSpec describes the single shell tool configured for Nowt.
 type ShellSpec struct {
 	Mode       string    // "auto", "bash", "pwsh", "powershell", "cmd", or path
 	Kind       ShellKind // "bash", "powershell", "cmd"

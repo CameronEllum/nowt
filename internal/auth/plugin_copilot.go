@@ -99,7 +99,7 @@ func (p *CopilotPlugin) Login(ctx context.Context, store *Store, opts LoginOptio
 		nil,
 		nil,
 		opts,
-		"freehand",
+		"nowt",
 	)
 	if err != nil {
 		return nil, false, err
@@ -139,11 +139,11 @@ func (p *CopilotPlugin) Token(ctx context.Context, store *Store, forceRefresh bo
 		return cred, nil
 	}
 	if store == nil {
-		return nil, &NeedLoginError{Message: "not signed in with GitHub Copilot; run `freehand login copilot`"}
+		return nil, &NeedLoginError{Message: "not signed in with GitHub Copilot; run `nowt login copilot`"}
 	}
 	cred := store.ActivePluginCredential("copilot")
 	if cred == nil || cred.RefreshToken == "" {
-		return nil, &NeedLoginError{Message: "not signed in with GitHub Copilot; run `freehand login copilot`"}
+		return nil, &NeedLoginError{Message: "not signed in with GitHub Copilot; run `nowt login copilot`"}
 	}
 	now := float64(time.Now().Unix())
 	if !forceRefresh && cred.AccessToken != "" && cred.ExpiresAt-60 > now {
@@ -172,7 +172,7 @@ func (p *CopilotPlugin) exchangeCopilotToken(ctx context.Context, cred *Credenti
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "token "+cred.RefreshToken)
-	req.Header.Set("User-Agent", "freehand")
+	req.Header.Set("User-Agent", "nowt")
 	req.Header.Set("Editor-Version", "vscode/1.99.0")
 	req.Header.Set("Editor-Plugin-Version", "copilot-chat/0.26.0")
 	resp, err := p.Client.Do(req)
@@ -182,7 +182,7 @@ func (p *CopilotPlugin) exchangeCopilotToken(ctx context.Context, cred *Credenti
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return &NeedLoginError{Message: fmt.Sprintf("GitHub Copilot token unauthorized (HTTP %d); run `freehand login copilot`", resp.StatusCode)}
+		return &NeedLoginError{Message: fmt.Sprintf("GitHub Copilot token unauthorized (HTTP %d); run `nowt login copilot`", resp.StatusCode)}
 	}
 	if resp.StatusCode >= 400 {
 		return &AuthError{Message: fmt.Sprintf("Copilot token exchange failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))}
@@ -220,7 +220,7 @@ func (p *CopilotPlugin) fetchGitHubLogin(ctx context.Context, ghToken string) st
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+ghToken)
-	req.Header.Set("User-Agent", "freehand")
+	req.Header.Set("User-Agent", "nowt")
 	resp, err := p.Client.Do(req)
 	if err != nil {
 		return ""

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"freehand/internal/assets"
+	"nowt/internal/assets"
 )
 
 var (

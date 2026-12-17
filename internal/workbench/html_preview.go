@@ -18,7 +18,7 @@ var HTMLFiles = map[string]bool{
 }
 
 // HTMLPreviews serves local HTML files on an isolated 127.0.0.1 ephemeral port so model-written scripts
-// never share the Freehand Workbench origin.
+// never share the Nowt Workbench origin.
 type HTMLPreviews struct {
 	mu     sync.Mutex
 	srv    *http.Server

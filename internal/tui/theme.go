@@ -15,7 +15,7 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-// Palette defines the full color system matching Freehand's dark and light themes.
+// Palette defines the full color system matching Nowt's dark and light themes.
 type Palette struct {
 	Name   string
 	Dark   bool
@@ -116,7 +116,7 @@ func DetectTheme(setting string) Palette {
 			}
 		}
 	}
-	if termTheme := strings.ToLower(os.Getenv("FREEHAND_THEME")); termTheme == "light" {
+	if termTheme := strings.ToLower(os.Getenv("NOWT_THEME")); termTheme == "light" {
 		return LightPalette
 	}
 	return DarkPalette

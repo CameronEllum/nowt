@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/auth"
-	"freehand/internal/connections"
-	"freehand/internal/models"
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/session"
+	"nowt/internal/auth"
+	"nowt/internal/connections"
+	"nowt/internal/models"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
 	"gopkg.in/yaml.v3"
 )
 
@@ -159,7 +159,7 @@ func cmdModels(args []string) int {
 	}
 
 	if len(list) == 0 {
-		fmt.Printf("No models found in %s. Run `freehand models --refresh` to fetch models.dev and connected providers.\n", models.CatalogPath())
+		fmt.Printf("No models found in %s. Run `nowt models --refresh` to fetch models.dev and connected providers.\n", models.CatalogPath())
 		return 0
 	}
 
@@ -200,7 +200,7 @@ func cmdModels(args []string) int {
 }
 
 func printModelsHelp() {
-	fmt.Println(`Usage: freehand models [options]
+	fmt.Println(`Usage: nowt models [options]
 
 List available models grouped by provider with display names, context limits,
 pricing, and capabilities from models.yaml and live endpoints.

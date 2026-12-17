@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/auth"
-	"freehand/internal/models"
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/session"
+	"nowt/internal/auth"
+	"nowt/internal/models"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
 )
 
 var (
@@ -215,7 +215,7 @@ func Mutate(data map[string]any) (map[string]any, int, error) {
 			if cid != "current" && fhruntime.CfgString(cfg, "api_key_env", "") == "" &&
 				cfg["gateway"] == nil && fhruntime.CfgString(cfg, "provider", "") != fhruntime.ProviderCopilot &&
 				fhruntime.CfgString(cfg, "auth", "") != "google" && fhruntime.CfgString(cfg, "auth", "") != "none" {
-				cfg["api_key_env"] = "FREEHAND_CONNECTION_" + strings.ToUpper(strings.ReplaceAll(cid, "-", "_")) + "_API_KEY"
+				cfg["api_key_env"] = "NOWT_CONNECTION_" + strings.ToUpper(strings.ReplaceAll(cid, "-", "_")) + "_API_KEY"
 			}
 			entry := map[string]any{"name": name, "config": cfg}
 			if existing, ok := profs[cid]; ok && len(existing.Models) > 0 {

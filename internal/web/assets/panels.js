@@ -1,7 +1,7 @@
 // Project tools stay together so the conversation has room even when a side panel is open.
 // These are the person's actions: none runs a model or adds a tool to its context.
 (() => {
-  const T = window.FreehandTerminal;
+  const T = window.NowtTerminal;
   const zh = () => document.documentElement.lang === "zh-CN";
   const tr = (en, cn) => (zh() && cn ? cn : en);
   let summary = null, summaryFor = "", summaryReq = 0, scripts = [], scriptsFor = "";
@@ -61,11 +61,11 @@
     row.title = tr(`What the files changed ${since(label)}`,
       label ? `自“${label}”以来的文件改动` : "自上一条消息以来的文件改动");
   }
-  addEventListener("freehand-changes", drawChangeCount);
+  addEventListener("nowt-changes", drawChangeCount);
   // The editor chosen in Settings, by name and, for VS Code, by its own blue mark.
   const EDITORS = { code: "VS Code", cursor: "Cursor", windsurf: "Windsurf", zed: "Zed" };
   function editorRow() {
-    const id = recall("freehand.editor", "code"), name = EDITORS[id];
+    const id = recall("nowt.editor", "code"), name = EDITORS[id];
     let glyph = "code";
     if (id === "code" && typeof FILE_ICONS !== "undefined") {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -76,7 +76,7 @@
       glyph = svg;
     }
     return overviewRow(name ? tr(`Open in ${name}`, `在 ${name} 中打开`) : tr("Open in editor", "在编辑器中打开"),
-      () => guard(() => window.freehandWorkbench.editor("."))(), glyph, "", "overview-editor");
+      () => guard(() => window.nowtWorkbench.editor("."))(), glyph, "", "overview-editor");
   }
   // Everything is in this one list, short as it is; the web preview is a tab of the side panel.
   workspaceButton.addEventListener("click", () => {
@@ -261,8 +261,8 @@
       row.append(cancel, save);
       box.append(el("h2", "", tr("Project scripts", "项目脚本")), el("p", "", tr("Commands you run often in this "
         + "project. Run starts one in a terminal of the conversation's folder; nothing is sent to the model. They are "
-        + "kept in your Freehand settings, not in the repository.", "此项目中常用的命令。点击“运行”会在会话目录的终端中启动，"
-        + "不会发送给模型。保存在你的 Freehand 设置中，而不是仓库里。")), list, add, row);
+        + "kept in your Nowt settings, not in the repository.", "此项目中常用的命令。点击“运行”会在会话目录的终端中启动，"
+        + "不会发送给模型。保存在你的 Nowt 设置中，而不是仓库里。")), list, add, row);
       if (!items.length) items.push({ name: "", command: "", setup: false });
       draw();
     }, "wide scripts");
@@ -299,7 +299,7 @@
   const suggestBranch = () => {
     const words = (input.value || "").toLowerCase().match(/[a-z0-9]+/g) || [];
     const slug = words.slice(0, 5).join("-").slice(0, 40);
-    return `freehand/${slug || new Date().toISOString().slice(0, 10)}`;
+    return `nowt/${slug || new Date().toISOString().slice(0, 10)}`;
   };
   async function chooseWorktree(base) {
     const branch = await askText(tr("New worktree", "新工作树"), tr(`The conversation gets a folder of its own on a new `
@@ -426,8 +426,8 @@
     ]);
   });
   // what a new conversation is created with: its worktree, then the person's setup scripts in it
-  window.freehandNewSession = () => (view.nextWorktree && view.cwd ? { worktree: view.nextWorktree } : {});
-  addEventListener("freehand-session-created", (event) => {
+  window.nowtNewSession = () => (view.nextWorktree && view.cwd ? { worktree: view.nextWorktree } : {});
+  addEventListener("nowt-session-created", (event) => {
     if (!event.detail.worktree) return;
     view.nextWorktree = null;
     const setup = scripts.filter((s) => s.setup);
@@ -448,14 +448,14 @@
   tabs.before(back);
   function openPanel(key) {
     if (!TABS.some(([tab]) => tab === key) || (key === "changes" && !view.session)) key = "files";
-    keep("freehand.panelTab", key);
+    keep("nowt.panelTab", key);
     if (key === "changes") return guard(showChanges)();
-    return window.freehandWorkbench.open(key);
+    return window.nowtWorkbench.open(key);
   }
   function drawTabs(kind) {
     const focused = tabs.contains(document.activeElement) ? document.activeElement.dataset.panel : null;
     // a document open from the list is not the list: the panel goes back to it instead
-    const active = kind === "workbench" ? window.freehandWorkbench?.selected() : kind === "files" ? null : kind;
+    const active = kind === "workbench" ? window.nowtWorkbench?.selected() : kind === "files" ? null : kind;
     tabs.hidden = !TABS.some(([key]) => key === active);
     back.hidden = kind !== "files";
     $("drawer").classList.toggle("tabbed", !tabs.hidden);
@@ -475,9 +475,9 @@
     if (!$("drawer").hidden) { closeDrawer(); return; }
     // what was looked at last, while it still has something to show: a preview only where a site was opened, and
     // changes only in a conversation; else what this conversation changed, if anything, or its files
-    const sid = view.session, saved = recall("freehand.panelTab", null);
+    const sid = view.session, saved = recall("nowt.panelTab", null);
     const shows = { changes: Boolean(sid), files: true, git: Boolean(summary?.repo),
-      preview: Boolean(sid && recall("freehand.previewURLs", {})[sid]) };
+      preview: Boolean(sid && recall("nowt.previewURLs", {})[sid]) };
     openPanel(saved && shows[saved] ? saved : sid && view.changes?.files?.length ? "changes" : "files");
   }
   panelToggle.addEventListener("click", togglePanel);
@@ -683,7 +683,7 @@
       () => { screen.write("\x1b[H\x1b[2J\x1b[3J"); draw(); send("\x0c"); keys.focus(); });
     hide.addEventListener("click", hideDock);
     // the drawer's height, dragged at its top edge and kept
-    const height = recall("freehand.termHeight", 260);
+    const height = recall("nowt.termHeight", 260);
     document.documentElement.style.setProperty("--term-height", `${height}px`);
     grip.addEventListener("pointerdown", (event) => {
       event.preventDefault();
@@ -694,7 +694,7 @@
       };
       const up = (e) => {
         removeEventListener("pointermove", move); removeEventListener("pointerup", up);
-        keep("freehand.termHeight", Math.max(120, Math.min(innerHeight - 200, from + startY - e.clientY)));
+        keep("nowt.termHeight", Math.max(120, Math.min(innerHeight - 200, from + startY - e.clientY)));
         fit();
       };
       addEventListener("pointermove", move); addEventListener("pointerup", up);
@@ -709,7 +709,7 @@
 
   // ---- following the page -------------------------------------------------------------------------------------------
   let lastKey = "", wasBusy = false;
-  addEventListener("freehand-state", () => {
+  addEventListener("nowt-state", () => {
     const key = placeKey();
     const busy = Boolean(view.state?.busy);
     if (key !== lastKey) {
@@ -721,6 +721,6 @@
     drawHeader();
   });
   addEventListener("focus", () => soon(100));
-  window.freehandPanels = { drawTabs, openPanel, togglePanel, terminal, refresh, summary: () => summary };
+  window.nowtPanels = { drawTabs, openPanel, togglePanel, terminal, refresh, summary: () => summary };
   drawAll();
 })();

@@ -17,15 +17,15 @@ import (
 	"sync"
 	"time"
 
-	"freehand/internal/attachments"
-	"freehand/internal/export"
-	"freehand/internal/gitflow"
-	"freehand/internal/hooks"
-	"freehand/internal/platform"
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/session"
-	"freehand/internal/snapshots"
-	"freehand/internal/suggestions"
+	"nowt/internal/attachments"
+	"nowt/internal/export"
+	"nowt/internal/gitflow"
+	"nowt/internal/hooks"
+	"nowt/internal/platform"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
+	"nowt/internal/snapshots"
+	"nowt/internal/suggestions"
 )
 
 const (
@@ -745,7 +745,7 @@ func (c *Controller) Send(text string, images []NamedImage, mode string) (string
 	if platform.IsLocked(c.Agent.SessionLockPath()) {
 		c.elsewhere = true
 		c.mu.Unlock()
-		return "", &ControlError{Message: "The model is working on this session in another Freehand window or terminal."}
+		return "", &ControlError{Message: "The model is working on this session in another Nowt window or terminal."}
 	}
 	if prob := session.CredentialsProblem(c.Agent.Cfg); prob != "" {
 		c.mu.Unlock()
@@ -1017,7 +1017,7 @@ func (c *Controller) runSingleTurn(text string, images []NamedImage) bool {
 			"status":    "error",
 			"not_sent":  []string{asked},
 			"give_back": []string{asked},
-			"summary":   "The model is working on this session in another Freehand window or terminal; your message was not sent.",
+			"summary":   "The model is working on this session in another Nowt window or terminal; your message was not sent.",
 		})
 		return false
 	}

@@ -82,9 +82,9 @@
       else hide();
     } else if (!empty()) cancel();
   };
-  window.freehandSuggestions = {sync, cancel, accept, display, draftChanged, editing, leave, resume};
+  window.nowtSuggestions = {sync, cancel, accept, display, draftChanged, editing, leave, resume};
   input.addEventListener("compositionstart", cancel);
-  addEventListener("freehand-state", sync);
+  addEventListener("nowt-state", sync);
   addEventListener("pagehide", leave);
   addEventListener("pageshow", resume);
   sync();

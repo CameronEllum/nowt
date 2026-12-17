@@ -12,15 +12,15 @@ import (
 	"strings"
 	"sync"
 
-	"freehand/internal/hooks"
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/session"
-	"freehand/internal/usercommands"
+	"nowt/internal/hooks"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
+	"nowt/internal/usercommands"
 )
 
 const JSONSchemaVersion = 1
 
-// RunHeadless executes `freehand -p TASK [--json]` and returns exit code 0, 1, 2, or 130.
+// RunHeadless executes `nowt -p TASK [--json]` and returns exit code 0, 1, 2, or 130.
 func RunHeadless(opts RunOptions) int {
 	task := opts.PrintTask
 	if task == "-" {
@@ -60,11 +60,11 @@ func RunHeadless(opts RunOptions) int {
 		resumed = true
 	} else if opts.Continue {
 		sessDir = session.LatestForCWD(cwd, false)
-		if sessDir == "" {
+		if sessDir == "" && opts.ContinueExplicit {
 			emitJSONError(opts.JSONOutput, "", "no previous session found in this directory")
 			return 2
 		}
-		resumed = true
+		resumed = sessDir != ""
 	}
 
 	if resumed && (opts.APIBase != "" || opts.APIKeyEnv != "") {
@@ -204,6 +204,8 @@ func RunHeadless(opts RunOptions) int {
 	if errors.Is(err, fhruntime.ErrCancelled) || status == "interrupted" {
 		if opts.JSONOutput {
 			emitResultJSON(emitJSON, "interrupted", summary, sessDir, ag)
+		} else {
+			PrintSession(os.Stderr, sessDir)
 		}
 		return 130
 	}
@@ -225,8 +227,17 @@ func RunHeadless(opts RunOptions) int {
 		} else {
 			fmt.Fprintln(os.Stderr, summary)
 		}
+		PrintSession(os.Stderr, sessDir)
 	}
 	return rc
+}
+
+// PrintSession reports the session that was in use so it can be resumed after the process exits.
+func PrintSession(w io.Writer, sessDir string) {
+	if strings.TrimSpace(sessDir) == "" {
+		return
+	}
+	fmt.Fprintf(w, "Session: %s (%s)\n", filepath.Base(sessDir), sessDir)
 }
 
 func emitResultJSON(emit func(map[string]any), status, summary, sessDir string, ag *fhruntime.Agent) {

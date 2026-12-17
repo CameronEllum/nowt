@@ -25,19 +25,19 @@ import (
 	"sync"
 	"time"
 
-	"freehand/internal/attachments"
-	"freehand/internal/auth"
-	"freehand/internal/connections"
-	"freehand/internal/control"
-	"freehand/internal/export"
-	"freehand/internal/mcp"
-	"freehand/internal/models"
-	"freehand/internal/platform"
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/session"
-	"freehand/internal/usercommands"
-	"freehand/internal/web"
-	"freehand/internal/workbench"
+	"nowt/internal/attachments"
+	"nowt/internal/auth"
+	"nowt/internal/connections"
+	"nowt/internal/control"
+	"nowt/internal/export"
+	"nowt/internal/mcp"
+	"nowt/internal/models"
+	"nowt/internal/platform"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
+	"nowt/internal/usercommands"
+	"nowt/internal/web"
+	"nowt/internal/workbench"
 )
 
 const (
@@ -688,7 +688,7 @@ func (s *Server) handleGET(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !s.allowed(r, false) {
-		http.Error(w, "Open Freehand with the address `freehand web` printed; this one carries no sign-in.", http.StatusForbidden)
+		http.Error(w, "Open Nowt with the address `nowt web` printed; this one carries no sign-in.", http.StatusForbidden)
 		return
 	}
 
@@ -708,7 +708,7 @@ func (s *Server) handleGET(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) == 3 && parts[0] == "api" && parts[1] == "workbench" && parts[2] == "bootstrap.js" {
 		b, _ := json.Marshal(workbench.ReadUIState())
-		js := "window.freehandSavedState=" + strings.ReplaceAll(string(b), "<", `\u003c`) + ";"
+		js := "window.nowtSavedState=" + strings.ReplaceAll(string(b), "<", `\u003c`) + ";"
 		s.replyBytes(w, http.StatusOK, []byte(js), "text/javascript; charset=utf-8", nil)
 		return
 	}
@@ -972,7 +972,7 @@ func (s *Server) handleSessionGET(w http.ResponseWriter, r *http.Request, sid st
 			body = export.ExportHTML(c.Dir)
 		}
 		s.replyBytes(w, 200, []byte(body), ct, map[string]string{
-			"Content-Disposition":     fmt.Sprintf(`attachment; filename="freehand-%s.%s"`, sid, ext),
+			"Content-Disposition":     fmt.Sprintf(`attachment; filename="nowt-%s.%s"`, sid, ext),
 			"Content-Security-Policy": "sandbox",
 		})
 	case "models":
@@ -1057,7 +1057,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, c *control
 
 func (s *Server) handlePOST(w http.ResponseWriter, r *http.Request) {
 	if !s.allowed(r, true) {
-		s.replyJSON(w, 403, map[string]any{"error": "This request did not come from Freehand's own page.", "code": "forbidden"})
+		s.replyJSON(w, 403, map[string]any{"error": "This request did not come from Nowt's own page.", "code": "forbidden"})
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, BodyMax)
@@ -1619,7 +1619,7 @@ func (s *Server) settingsPayload(cwd string) map[string]any {
 		"mcp":          mcpList,
 		"skills":       session.DiscoverSkills(cwd, isTrusted(cwd)),
 		"instructions": session.UserFile(),
-		"home":         platform.FreehandHome(),
+		"home":         platform.NowtHome(),
 		"version":      fhruntime.Version,
 		"paths":        map[string]any{"config": session.SettingsPath(), "sessions": session.SessionsDir()},
 	}

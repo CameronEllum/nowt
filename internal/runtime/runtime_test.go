@@ -57,7 +57,7 @@ func TestAgentHeadlessLoopAndTraceVerification(t *testing.T) {
 				"type":      "function_call",
 				"call_id":   "call_1",
 				"name":      "bash",
-				"arguments": `{"command":"echo hello-freehand","description":"Print greeting"}`,
+				"arguments": `{"command":"echo hello-nowt","description":"Print greeting"}`,
 			}
 			// Also support Windows PowerShell tool name "shell"
 			var reqBody map[string]any
@@ -110,7 +110,7 @@ func TestAgentHeadlessLoopAndTraceVerification(t *testing.T) {
 	defer srv.Close()
 
 	home := t.TempDir()
-	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("NOWT_HOME", home)
 	t.Setenv("TEST_KEY", "sk-test")
 
 	sessDir := filepath.Join(home, "sessions", "test-sess-1")
@@ -172,7 +172,7 @@ func TestTranscriptRollbackOn400EditRejection(t *testing.T) {
 	defer srv.Close()
 
 	home := t.TempDir()
-	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("NOWT_HOME", home)
 	t.Setenv("TEST_KEY", "sk-test")
 
 	sessDir := filepath.Join(home, "sessions", "rollback-sess")
@@ -261,7 +261,7 @@ func TestResponsesWebSocketSteeringAndFallback(t *testing.T) {
 	defer srv.Close()
 
 	home := t.TempDir()
-	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("NOWT_HOME", home)
 	t.Setenv("TEST_KEY", "sk-test")
 	sessDir := filepath.Join(home, "sessions", "ws-sess")
 	_ = os.MkdirAll(sessDir, 0o700)
@@ -340,7 +340,7 @@ func TestChatVendorQuirksAndAnthropicSSE(t *testing.T) {
 	defer anthSrv.Close()
 
 	home := t.TempDir()
-	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("NOWT_HOME", home)
 	t.Setenv("ANTH_KEY", "sk-ant-test")
 	sessDir := filepath.Join(home, "sessions", "anth-sess")
 	_ = os.MkdirAll(sessDir, 0o700)

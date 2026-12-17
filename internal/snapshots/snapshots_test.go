@@ -9,7 +9,7 @@ import (
 
 func TestSnapshotsUndoAndConflict(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("NOWT_HOME", home)
 	sessDir := filepath.Join(home, "sessions", "s1")
 	workDir := t.TempDir()
 	_ = os.MkdirAll(sessDir, 0o700)

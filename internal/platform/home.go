@@ -11,15 +11,15 @@ var (
 	privateHomes   = map[string]bool{}
 )
 
-// FreehandHome returns $FREEHAND_HOME (default ~/.freehand), ensuring it exists privately.
-func FreehandHome() string {
-	dir := os.Getenv("FREEHAND_HOME")
+// NowtHome returns $NOWT_HOME (default ~/.nowt), ensuring it exists privately.
+func NowtHome() string {
+	dir := os.Getenv("NOWT_HOME")
 	if dir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil || home == "" {
 			home = "."
 		}
-		dir = filepath.Join(home, ".freehand")
+		dir = filepath.Join(home, ".nowt")
 	}
 	dir = filepath.Clean(dir)
 	privateHomesMu.Lock()

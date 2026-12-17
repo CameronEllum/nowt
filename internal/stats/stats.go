@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/session"
+	"nowt/internal/session"
 )
 
 type Summary struct {
@@ -22,21 +22,21 @@ type Summary struct {
 	CostUSD          float64 `json:"cost_usd"`
 }
 
-// Collect aggregates token usage over the last `days` across Freehand, Codex, and Claude Code logs.
+// Collect aggregates token usage over the last `days` across Nowt, Codex, and Claude Code logs.
 func Collect(days int) []Summary {
 	if days <= 0 {
 		days = 7
 	}
 	cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 
-	fh := collectFreehand(cutoff)
+	fh := collectNowt(cutoff)
 	cx := collectCodex(cutoff)
 	cc := collectClaude(cutoff)
 	return []Summary{fh, cx, cc}
 }
 
-func collectFreehand(cutoff time.Time) Summary {
-	out := Summary{Harness: "Freehand"}
+func collectNowt(cutoff time.Time) Summary {
+	out := Summary{Harness: "Nowt"}
 	cutSec := float64(cutoff.Unix())
 	for _, s := range session.AllSessions() {
 		upd, _ := s["updated"].(float64)

@@ -116,7 +116,7 @@ func TestChatGPTPKCELoginRefreshAndLogout(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	srvURL = srv.URL
-	t.Setenv("FREEHAND_AUTH_BASE", srvURL)
+	t.Setenv("NOWT_AUTH_BASE", srvURL)
 
 	store := NewStore(t.TempDir())
 	plugin := NewChatGPTPlugin()
@@ -319,7 +319,7 @@ func TestExecutablePluginDiscoveryAndRun(t *testing.T) {
 	_ = os.MkdirAll(plugDir, 0o700)
 
 	if runtime.GOOS == "windows" {
-		script := filepath.Join(plugDir, "freehand-auth-extdemo.cmd")
+		script := filepath.Join(plugDir, "nowt-auth-extdemo.cmd")
 		body := `@echo off
 set /p input=
 echo {"info":{"name":"extdemo","label":"Ext Demo","flow":"custom"},"credential":{"access_token":"ext-tok-1","refresh_token":"ext-ref-1","subject":"ext-user"},"revoked":true}
@@ -328,7 +328,7 @@ echo {"info":{"name":"extdemo","label":"Ext Demo","flow":"custom"},"credential":
 			t.Fatal(err)
 		}
 	} else {
-		script := filepath.Join(plugDir, "freehand-auth-extdemo")
+		script := filepath.Join(plugDir, "nowt-auth-extdemo")
 		body := fmt.Sprintf("#!/bin/sh\ncat >/dev/null\necho '{\"info\":{\"name\":\"extdemo\",\"label\":\"Ext Demo\",\"flow\":\"custom\"},\"credential\":{\"access_token\":\"ext-tok-1\",\"refresh_token\":\"ext-ref-1\",\"subject\":\"ext-user\"},\"revoked\":true}'\n")
 		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 			t.Fatal(err)

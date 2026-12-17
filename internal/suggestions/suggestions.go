@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"freehand/internal/auth"
-	"freehand/internal/platform"
-	fhruntime "freehand/internal/runtime"
+	"nowt/internal/auth"
+	"nowt/internal/platform"
+	fhruntime "nowt/internal/runtime"
 )
 
 const TimeoutS = 15 * time.Second
@@ -137,7 +137,7 @@ func (s *Suggestions) generate(ctx context.Context, cfg map[string]any, history 
 		Tools:     []map[string]any{},
 		Items:     []json.RawMessage{prov.UserMessage([]map[string]any{{"type": "input_text", "text": strings.Join(turns, "\n\n")}})},
 		Provider:  prov,
-		UserAgent: "freehand/" + fhruntime.Version,
+		UserAgent: "nowt/" + fhruntime.Version,
 	}
 	cred, err := fhruntime.ResolveCredentials(ctx, subCfg, auth.NewStore(""), auth.DefaultRegistry(), false)
 	if err != nil {

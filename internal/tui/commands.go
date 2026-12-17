@@ -11,20 +11,20 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/auth"
-	"freehand/internal/connections"
-	"freehand/internal/export"
-	"freehand/internal/limits"
-	"freehand/internal/mcp"
-	"freehand/internal/models"
-	"freehand/internal/platform"
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/session"
-	"freehand/internal/snapshots"
-	"freehand/internal/stats"
-	"freehand/internal/usercommands"
+	"nowt/internal/auth"
+	"nowt/internal/connections"
+	"nowt/internal/export"
+	"nowt/internal/limits"
+	"nowt/internal/mcp"
+	"nowt/internal/models"
+	"nowt/internal/platform"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
+	"nowt/internal/snapshots"
+	"nowt/internal/stats"
+	"nowt/internal/usercommands"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 type SlashCommandSpec struct {
@@ -57,7 +57,7 @@ var BuiltinSlashCommands = []SlashCommandSpec{
 	{Name: "vim", Description: "Toggle Vi composer keybindings", BusyOK: true},
 	{Name: "mouse", Description: "Toggle mouse wheel & drag selection capture", BusyOK: true},
 	{Name: "help", Description: "Show keyboard shortcuts & slash commands", BusyOK: true},
-	{Name: "quit", Description: "Exit Freehand", BusyOK: true},
+	{Name: "quit", Description: "Exit Nowt", BusyOK: true},
 }
 
 var slashAliases = map[string]string{
@@ -178,10 +178,10 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		_ = session.SaveSetting("mouse", m.MouseEnabled)
 		if m.MouseEnabled {
 			m.Doc.AppendNotice("Mouse capture enabled (drag to copy, wheel to scroll).", true)
-			return tea.EnableMouseCellMotion
+		} else {
+			m.Doc.AppendNotice("Mouse capture disabled (terminal native selection active).", true)
 		}
-		m.Doc.AppendNotice("Mouse capture disabled (terminal native selection active).", true)
-		return tea.DisableMouse
+		return nil
 
 	case "theme":
 		choice := strings.ToLower(strings.TrimSpace(args))
@@ -337,7 +337,7 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 			ext = "md"
 		}
 		sid := filepath.Base(m.SessDir)
-		outPath := filepath.Join(m.CWD, fmt.Sprintf("freehand-%s.%s", sid, ext))
+		outPath := filepath.Join(m.CWD, fmt.Sprintf("nowt-%s.%s", sid, ext))
 		if err := os.WriteFile(outPath, []byte(content), 0o644); err != nil {
 			m.Doc.AppendNotice("Export failed: "+err.Error(), false)
 		} else {
@@ -351,9 +351,10 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		return nil
 
 	case "skills":
+		m.slashCompsValid = false
 		sks := session.DiscoverSkills(m.CWD, trusted)
 		if len(sks) == 0 {
-			m.Doc.AppendNotice("No skills found in ~/.freehand/skills or workspace .agents/skills/.freehand/skills.", false)
+			m.Doc.AppendNotice("No skills found in ~/.nowt/skills or workspace .agents/skills/.nowt/skills.", false)
 		} else {
 			var lines []string
 			for _, sk := range sks {
@@ -1044,7 +1045,7 @@ func (m *Model) openModelModal() tea.Cmd {
 func (m *Model) showMCPModal() tea.Cmd {
 	srvs := mcp.Servers(session.LoadSettings())
 	if len(srvs) == 0 {
-		m.Doc.AppendNotice("No MCP servers configured in ~/.freehand/config.yaml.", false)
+		m.Doc.AppendNotice("No MCP servers configured in ~/.nowt/config.yaml.", false)
 		m.followBottom()
 		return nil
 	}
@@ -1140,7 +1141,7 @@ func (m *Model) openLoginModal() tea.Cmd {
 		} else if strings.HasPrefix(id, "key:") {
 			svcID := strings.TrimPrefix(id, "key:")
 			spec := session.Services[svcID]
-			m.Modal = NewAskModal("apikey", spec.Label+" API key", "Stored privately in ~/.freehand/auth.json ("+spec.APIKeyEnv+")", "", true, func(kAct ModalAction) {
+			m.Modal = NewAskModal("apikey", spec.Label+" API key", "Stored privately in ~/.nowt/auth.json ("+spec.APIKeyEnv+")", "", true, func(kAct ModalAction) {
 				if kAct.Confirmed && strings.TrimSpace(kAct.Text) != "" {
 					_, err := store.SetAPIKey(spec.APIKeyEnv, strings.TrimSpace(kAct.Text))
 					if err != nil {
@@ -1261,6 +1262,8 @@ func (m *Model) switchSession(sessDir string) tea.Cmd {
 	_, _ = ag.Start()
 	m.Agent = ag
 	m.Agent.Observer = m.agentObserver()
+	m.slashCompsValid = false
+	m.cachedCtxModel = ""
 	m.Snaps = snapshots.NewSnapshots(sessDir, fhruntime.CfgString(ag.Cfg, "workdir", m.CWD))
 	m.Doc = NewLogDocument(m.Palette, m.Width)
 	m.appendWelcomeBanner()

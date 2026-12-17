@@ -4,7 +4,7 @@
    A click or a key cuts it short. */
 (function splash() {
   "use strict";
-  const KEY = "freehand.splashed";
+  const KEY = "nowt.splashed";
   try {
     if (sessionStorage.getItem(KEY)) return;
     sessionStorage.setItem(KEY, "1");
@@ -51,7 +51,7 @@
     const wipe = defs.querySelector("#fh-splash-wipe");
     word.setAttribute("mask", "url(#fh-splash-mask)");
 
-    const PEN = window.freehandPen(markPaths[0]);  // pen.js: the mark grows along its one pen stroke
+    const PEN = window.nowtPen(markPaths[0]);  // pen.js: the mark grows along its one pen stroke
     let penK = -1;
     function drawMark(k) {
       if (k === penK) return;

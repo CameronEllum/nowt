@@ -13,7 +13,7 @@ import (
 	"regexp"
 	"strings"
 
-	"freehand/internal/auth"
+	"nowt/internal/auth"
 )
 
 const (

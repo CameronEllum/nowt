@@ -1,12 +1,13 @@
 package tui
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	fhruntime "freehand/internal/runtime"
-	tea "github.com/charmbracelet/bubbletea"
+	fhruntime "nowt/internal/runtime"
+	tea "charm.land/bubbletea/v2"
 	xansi "github.com/charmbracelet/x/ansi"
 )
 
@@ -120,7 +121,7 @@ func TestLogDocumentBehavior(t *testing.T) {
 }
 
 func TestInputModelTokensShellAndCompletions(t *testing.T) {
-	t.Setenv("FREEHAND_HOME", t.TempDir())
+	t.Setenv("NOWT_HOME", t.TempDir())
 	inp := NewInputModel(t.TempDir(), false)
 
 	// Large paste collapses into atomic token
@@ -159,7 +160,7 @@ func TestInputModelTokensShellAndCompletions(t *testing.T) {
 	}
 
 	// 5-tier @ completion
-	fi := &FileIndex{Files: []string{"src/deep/app.go", "internal/tui/app.go", "README.md", "cmd/freehand/main.go"}}
+	fi := &FileIndex{Files: []string{"src/deep/app.go", "internal/tui/app.go", "README.md", "cmd/nowt/main.go"}}
 	hits := fi.Match("app", 5)
 	if len(hits) != 2 || hits[0].Label != "internal/tui/app.go" {
 		t.Fatalf("unexpected FileIndex matches: %+v", hits)
@@ -231,7 +232,7 @@ func TestInputModelTokensShellAndCompletions(t *testing.T) {
 }
 
 func TestStreamReplyAndViewportClipping(t *testing.T) {
-	t.Setenv("FREEHAND_HOME", t.TempDir())
+	t.Setenv("NOWT_HOME", t.TempDir())
 	ag := fhruntime.NewAgent(t.TempDir())
 	ag.Cfg["model"] = "deepseek-v4.1-flash"
 	ag.Cfg["provider"] = "openai-chat"
@@ -247,7 +248,7 @@ func TestStreamReplyAndViewportClipping(t *testing.T) {
 			"data":  map[string]any{"delta": "Streamed reply paragraph 1.\n\nParagraph 2."},
 		},
 	})
-	liveView := m.View()
+	liveView := m.View().Content
 	if !strings.Contains(xansi.Strip(liveView), "Streamed reply paragraph 1.") {
 		t.Fatalf("expected live streaming reply in View(), got:\n%s", xansi.Strip(liveView))
 	}
@@ -289,7 +290,7 @@ func TestStreamReplyAndViewportClipping(t *testing.T) {
 }
 
 func TestMouseDragSelectionHighlightAndRelease(t *testing.T) {
-	t.Setenv("FREEHAND_HOME", t.TempDir())
+	t.Setenv("NOWT_HOME", t.TempDir())
 	ag := fhruntime.NewAgent(t.TempDir())
 	ag.Cfg["model"] = "deepseek-v4.1-flash"
 	m := NewModel(t.TempDir(), t.TempDir(), ag)
@@ -302,17 +303,17 @@ func TestMouseDragSelectionHighlightAndRelease(t *testing.T) {
 	scroll := m.effectiveScroll(vpH, m.Doc.LineCount())
 	targetY := 0 - scroll
 
-	m.Update(tea.MouseMsg{X: 4, Y: targetY, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
-	m.Update(tea.MouseMsg{X: 14, Y: targetY, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion})
+	m.Update(tea.MouseClickMsg{X: 4, Y: targetY, Button: tea.MouseLeft})
+	m.Update(tea.MouseMotionMsg{X: 14, Y: targetY, Button: tea.MouseLeft})
 	if !m.HasSelection {
 		t.Fatalf("expected HasSelection true during drag")
 	}
-	hl := m.View()
+	hl := m.View().Content
 	if !strings.Contains(xansi.Strip(hl), "Select this") {
 		t.Fatalf("expected highlighted line visible in View")
 	}
-	// Simulate Windows Terminal / SGR mouse release sending MouseButtonNone
-	_, cmd := m.Update(tea.MouseMsg{X: 14, Y: targetY, Button: tea.MouseButtonNone, Action: tea.MouseActionRelease})
+	// Simulate Windows Terminal / SGR mouse release sending MouseNone
+	_, cmd := m.Update(tea.MouseReleaseMsg{X: 14, Y: targetY, Button: tea.MouseNone})
 	if m.DragActive {
 		t.Fatalf("expected DragActive false after release")
 	}
@@ -333,7 +334,7 @@ func TestParseExitFromOutputAndToolEnd(t *testing.T) {
 		t.Fatalf("expected exit 2 from status string, got %d", got)
 	}
 
-	t.Setenv("FREEHAND_HOME", t.TempDir())
+	t.Setenv("NOWT_HOME", t.TempDir())
 	ag := fhruntime.NewAgent(t.TempDir())
 	ag.Cfg["model"] = "deepseek-v4.1-flash"
 	m := NewModel(t.TempDir(), t.TempDir(), ag)
@@ -351,5 +352,124 @@ func TestParseExitFromOutputAndToolEnd(t *testing.T) {
 	last := m.Doc.Blocks[len(m.Doc.Blocks)-1]
 	if len(last.Commands) != 1 || last.Commands[0].Exit != 1 {
 		t.Fatalf("expected command exit=1 recorded, got %+v", last.Commands)
+	}
+}
+
+func TestPasteBurstEnterDoesNotSubmit(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("paste burst detection is Windows-only; elsewhere bracketed paste sets KeyMsg.Paste")
+	}
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["model"] = "deepseek-v4.1-flash"
+	ag.Cfg["provider"] = "openai-chat"
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	m.Width, m.Height = 60, 20
+	m.Doc.Reflow(m.Width)
+
+	// A pasted block arrives as a burst of key events: letters, Enter, letters.
+	paste := "line one\nline two"
+	blocksBefore := len(m.Doc.Blocks)
+	for _, r := range paste {
+		m.lastKeyAt = time.Now().Add(-2 * time.Millisecond)
+		if r == '\n' {
+			m.handleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+		} else {
+			m.handleKey(tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
+	}
+	if got := m.Input.Value(); got != paste {
+		t.Fatalf("pasted block should stay in the composer, got %q", got)
+	}
+	if m.Busy || len(m.Doc.Blocks) > blocksBefore {
+		t.Fatalf("pasted newline submitted the prompt: busy=%v blocks %d -> %d", m.Busy, blocksBefore, len(m.Doc.Blocks))
+	}
+
+	// A deliberate Enter, well after the burst, submits: the composer is consumed.
+	m.lastKeyAt = time.Now().Add(-time.Second)
+	m.handleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.Input.Value() != "" {
+		t.Fatalf("deliberate Enter should have submitted and cleared the composer, got %q", m.Input.Value())
+	}
+}
+
+func TestWhitespacePrefixedSlashCommand(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["model"] = "deepseek-v4.1-flash"
+	ag.Cfg["provider"] = "openai-chat"
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	m.Width, m.Height = 60, 20
+	m.Doc.Reflow(m.Width)
+
+	// A leading space or newline must not turn a slash command into a model prompt.
+	m.Input.SetValue(" /quit")
+	m.quitting = false
+	m.handleSubmit()
+	if !m.quitting {
+		t.Fatalf("whitespace-prefixed /quit was not dispatched as a slash command")
+	}
+	if got := m.Input.Value(); got != "" {
+		t.Fatalf("composer should be cleared after the command, got %q", got)
+	}
+}
+
+func TestBracketedPasteAndSlashCompletionCaching(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["model"] = "deepseek-v4.1-flash"
+	ag.Cfg["provider"] = "openai-chat"
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	m.Width, m.Height = 60, 20
+	m.Doc.Reflow(m.Width)
+
+	// Normal typing does not load slash completions.
+	for _, r := range "hello world" {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if m.slashCompsValid {
+		t.Fatalf("expected slashCompsValid false while typing non-slash text")
+	}
+	if m.Input.Value() != "hello world" {
+		t.Fatalf("unexpected composer value: %q", m.Input.Value())
+	}
+
+	// Typing a leading / populates and caches slash completions.
+	m.Input.Clear()
+	m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	if !m.slashCompsValid || len(m.slashComps) == 0 || m.Input.CompKind != "slash" {
+		t.Fatalf("expected cached slash completions on leading '/', valid=%v count=%d kind=%q", m.slashCompsValid, len(m.slashComps), m.Input.CompKind)
+	}
+
+	// Bracketed paste collapses large content into an atomic token and preserves newlines on Expand.
+	m.Input.Clear()
+	big := strings.Repeat("alpha beta gamma\n", 8)
+	m.Update(tea.PasteMsg{Content: big})
+	if got := m.Input.Value(); got != "[Pasted text #1]" {
+		t.Fatalf("expected [Pasted text #1], got %q", got)
+	}
+	expanded, _ := m.Input.Expand()
+	if expanded != strings.TrimSpace(big) {
+		t.Fatalf("expected Expand to restore full paste, got %q", expanded)
+	}
+
+	// RenderLines with batched styling preserves plain text and width bounds with tokens and wrapping.
+	m.Input.InsertText(" check 日本語", false)
+	rendered := m.Input.RenderLines(40, DarkPalette, "placeholder", true)
+	joined := xansi.Strip(strings.Join(rendered, "\n"))
+	if !strings.Contains(joined, "[Pasted text #1] check 日本語") {
+		t.Fatalf("expected rendered composer to contain token and text, got:\n%s", joined)
+	}
+	for _, ln := range rendered {
+		if w := xansi.StringWidth(ln); w > 40 {
+			t.Fatalf("expected rendered composer line <= 40 cols, got %d (%q)", w, xansi.Strip(ln))
+		}
+	}
+
+	// Paste into secret modal strips trailing/embedded newlines.
+	m.Modal = NewAskModal("key", "API Key", "Enter key", "", true, nil)
+	m.Update(tea.PasteMsg{Content: "sk-test-123\r\n"})
+	if m.Modal.Input != "sk-test-123" {
+		t.Fatalf("expected secret modal paste stripped of newlines, got %q", m.Modal.Input)
 	}
 }

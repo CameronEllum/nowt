@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"freehand/internal/platform"
-	"freehand/internal/session"
+	"nowt/internal/platform"
+	"nowt/internal/session"
 )
 
 const DaemonIdleTimeout = 300 * time.Second
@@ -158,7 +158,7 @@ func openPersistentClient(ctx context.Context, name string, spec map[string]any,
 		return pc, nil
 	}
 
-	// Spawn `freehand mcp _daemon <name>` in the background.
+	// Spawn `nowt mcp _daemon <name>` in the background.
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, &McpError{Message: err.Error()}
@@ -280,10 +280,10 @@ func (a *acpBrokerClient) Call(_ context.Context, tool string, args map[string]a
 
 func (a *acpBrokerClient) Close() error { return nil }
 
-// MergeSessionServers merges global mcp_servers with ACP session-scoped broker servers if FREEHAND_SESSION is set.
+// MergeSessionServers merges global mcp_servers with ACP session-scoped broker servers if NOWT_SESSION is set.
 func MergeSessionServers(settings map[string]any) map[string]map[string]any {
 	out := Servers(settings)
-	sessDir := os.Getenv("FREEHAND_SESSION")
+	sessDir := os.Getenv("NOWT_SESSION")
 	if sessDir == "" {
 		return out
 	}

@@ -1,7 +1,7 @@
 /* A filled outline written as one pen stroke, for the opening animation (splash.js) and the welcome page
    (welcome-motion.js). An outline that is one stroke runs out along one edge from the tail to the tip and back along
    the other; pairing the two edges point by point gives the stroke in order, so it can grow along itself.
-   freehandPen(path) takes a path element holding one closed outline and returns { length, at(k) }: at(k) is the path
+   nowtPen(path) takes a path element holding one closed outline and returns { length, at(k) }: at(k) is the path
    data of the stroke written to the fraction k, with a round nib at its leading edge. */
 (function pen() {
   "use strict";
@@ -54,9 +54,9 @@
   }
 
   // the points of an outline, for whoever needs its size or its turn without a pen (null: ask the browser)
-  window.freehandOutline = outline;
+  window.nowtOutline = outline;
 
-  window.freehandPen = function freehandPen(path, step = .5) {
+  window.nowtPen = function nowtPen(path, step = .5) {
     const whole = path.getAttribute("d"), key = step + " " + whole;
     if (made.has(key)) return made.get(key);
     const P = outline(whole, step) || slowly(path, step), N = P.length;

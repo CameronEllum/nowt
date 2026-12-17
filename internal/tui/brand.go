@@ -30,8 +30,8 @@ var (
 		" ro",
 	}
 	BrandWidth  = 9
-	BrandName   = "Freehand"
-	BrandSlogan = "Give the model a freehand!"
+	BrandName   = "Nowt"
+	BrandSlogan = "Give the model nowt but a shell!"
 	brandScale  = "0123456789abcdefghijklmnopqrstuvwxyz"
 )
 

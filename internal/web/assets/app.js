@@ -1,4 +1,4 @@
-// The page of `freehand web` and of the desktop app. No dependencies: it talks to server.py with fetch and one
+// The page of `nowt web` and of the desktop app. No dependencies: it talks to server.py with fetch and one
 // EventSource per open session, and draws what control.py reports. md.js turns text into markup.
 "use strict";
 
@@ -82,7 +82,7 @@ const activityGlyph = () => {
   svg.prepend(defs);
   return svg;
 };
-const desktop = window.freehandDesktop || null;
+const desktop = window.nowtDesktop || null;
 const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
 const view = {
   cwd: undefined, overview: null, session: null, state: null, stream: null, text: null, tool: null,
@@ -116,7 +116,7 @@ const readResponse = async (response) => {
 };
 
 async function api(path, body) {
-  const headers = { ...window.freehandAuthHeaders() };
+  const headers = { ...window.nowtAuthHeaders() };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const options = body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) };
   let response;
@@ -127,8 +127,8 @@ async function api(path, body) {
   }
   return readResponse(response);
 }
-const GONE = "Freehand's server cannot be reached. Is `freehand web` still running? What you typed is kept.";
-const STALE = "This page is from a server that has since restarted. Open the address `freehand web` printed "
+const GONE = "Nowt's server cannot be reached. Is `nowt web` still running? What you typed is kept.";
+const STALE = "This page is from a server that has since restarted. Open the address `nowt web` printed "
   + "(running it again prints it); what you typed is kept.";
 const at = (path) => `/api/sessions/${view.session}/${path}`;
 const withTicket = (path, ticket) => `${path}${path.includes("?") ? "&" : "?"}ticket=${encodeURIComponent(ticket)}`;
@@ -164,7 +164,7 @@ const refreshAssetTicket = async (id) => {
 const exportSession = async (id, format = "") => {
   try {
     const blob = await fetchBlob(`/api/sessions/${id}/export${format ? `?format=${format}` : ""}`);
-    saveBlob(blob, `freehand-${id}.${format || "html"}`);
+    saveBlob(blob, `nowt-${id}.${format || "html"}`);
   } catch (err) {
     notice(err.message);
   }
@@ -179,7 +179,7 @@ const downloadFile = async (sid, path, name) => {
 const fetchBlob = async (path) => {
   let response;
   try {
-    response = await fetch(path, { headers: window.freehandAuthHeaders() });
+    response = await fetch(path, { headers: window.nowtAuthHeaders() });
   } catch {
     throw Object.assign(new Error(GONE), { code: "gone" });
   }
@@ -214,7 +214,7 @@ const fetchConnectionModels = async (id) => {
   let response;
   try {
     response = await fetch(withCwd(`/api/models?connection=${encodeURIComponent(id)}`),
-                           { headers: window.freehandAuthHeaders() });
+                           { headers: window.nowtAuthHeaders() });
   } catch {
     throw Object.assign(new Error(GONE), { code: "gone" });
   }
@@ -1296,7 +1296,7 @@ function userNode(ev) {
 async function fileAction(sid, path, action) {
   try {
     await api(`/api/sessions/${sid}/file-action`, { path, action,
-      ...(action === "editor" ? { editor: recall("freehand.editor", "code") } : {}) });
+      ...(action === "editor" ? { editor: recall("nowt.editor", "code") } : {}) });
   }
   catch (err) { toast(err.message); }
 }
@@ -1684,7 +1684,7 @@ function contextLine(what, note, cls = "") {
   return line;
 }
 
-// Whether the model works on this session: here, or in another Freehand process (the terminal, another window).
+// Whether the model works on this session: here, or in another Nowt process (the terminal, another window).
 const atWork = (state) => Boolean(state && (state.busy || state.elsewhere));
 
 const FOLDS_LIVE = new Set(["model_call", "tool_start", "tool_end", "context_edit"]);
@@ -1725,12 +1725,12 @@ function showEvent(ev) {
   switch (ev.type) {
     case "deleted":                                   // in another tab or window
       if (view.deleting === view.session) break;
-      toast("this session was deleted (moved to Freehand's trash folder)");
+      toast("this session was deleted (moved to Nowt's trash folder)");
       clearSession();
       loadOverview().catch(() => {});
       break;
     case "suggestion":
-      if (!view.replaying) window.freehandSuggestions?.display(ev);
+      if (!view.replaying) window.nowtSuggestions?.display(ev);
       break;
     case "hello":
     case "idle":
@@ -1933,14 +1933,14 @@ function showEvent(ev) {
       add(el("div", "note")).append(filesChip(ev));
       if (!view.replaying) refreshChanged();
       break;
-    case "external": {                                // another Freehand process works on this session
+    case "external": {                                // another Nowt process works on this session
       if (view.replaying) break;
       const top = log.scrollTop, stick = nearBottom();
       drawHistory(ev.history, atWork(ev.state));
       setState(ev.state);
       if (!stick) { view.stuck = false; log.scrollTop = top; syncLatest(); }   // where the person was reading
       // "send it once that turn is done": it is done, and the note would stay to say otherwise
-      if (!ev.state.elsewhere && $("notice").textContent.includes("another Freehand window or terminal")) notice("");
+      if (!ev.state.elsewhere && $("notice").textContent.includes("another Nowt window or terminal")) notice("");
       refreshChanged();
       loadOverview().catch(() => {});
       if (ev.done) {
@@ -2041,13 +2041,13 @@ function ended(id, title, body) {
     return;
   }
   if (desktop && desktop.notify) {                    // the app's own card (desktop/notice.js), in the page's look
-    desktop.notify(title || "Freehand", body, id, { ok: body === "The model is done.",
+    desktop.notify(title || "Nowt", body, id, { ok: body === "The model is done.",
       dark: getComputedStyle(document.documentElement).colorScheme === "dark", lang: document.documentElement.lang });
     return;
   }
   if (!window.Notification || Notification.permission !== "granted") return;
   try {
-    const note = new Notification(title || "Freehand", { body, tag: `freehand-${id}` });
+    const note = new Notification(title || "Nowt", { body, tag: `nowt-${id}` });
     note.onclick = () => {
       window.focus();
       if (desktop && desktop.focus) desktop.focus();
@@ -2297,7 +2297,7 @@ function drawFilePreview() {
     tabs.append(item);
   });
   const toolbar = el("div", "preview-toolbar");
-  const files = previewIcon("folder", "Browse files", () => window.freehandWorkbench?.open("files"));
+  const files = previewIcon("folder", "Browse files", () => window.nowtWorkbench?.open("files"));
   const breadcrumb = el("div", "preview-breadcrumb");
   const fullPath = tab.info?.path || tab.path;
   breadcrumb.title = fullPath;
@@ -2500,7 +2500,7 @@ function commandPalette() {
               run: () => showArchived(view.overview.no_project) }] : []),
           ...(matches("New conversation Start without a project") ? [{ label: "New conversation",
             detail: "Start without a project", run: () => newConversation() }] : []),
-          ...(window.freehandWorkbench?.actions() || []).filter((a) => matches(a.label + " " + a.detail)),
+          ...(window.nowtWorkbench?.actions() || []).filter((a) => matches(a.label + " " + a.detail)),
           ...COMMANDS.filter(([name, desc]) => matches(name + " " + desc)).map(([name, detail]) => ({
             label: name, detail, hint: name === "/new" ? `${MOD}N` : "", run: () => runCommand(name),
           })),
@@ -2579,10 +2579,10 @@ function initPanelResize() {
       handle.setAttribute("aria-valuemin", String(min));
       handle.setAttribute("aria-valuemax", String(Math.max(min, limit)));
       handle.setAttribute("aria-valuenow", String(size));
-      if (save) keep(`freehand.${id}Width`, size);
+      if (save) keep(`nowt.${id}Width`, size);
       restoreReading(reading);
     };
-    const stored = recall(`freehand.${id}Width`, null);
+    const stored = recall(`nowt.${id}Width`, null);
     if (typeof stored === "number") set(stored, false);
     else {
       handle.setAttribute("aria-valuemin", String(min));
@@ -2613,7 +2613,7 @@ function initPanelResize() {
     handle.addEventListener("dblclick", () => {
       const reading = readingPosition();
       $("app").style.removeProperty(prop);
-      keep(`freehand.${id}Width`, null);
+      keep(`nowt.${id}Width`, null);
       handle.setAttribute("aria-valuenow", String(Math.round(panel.getBoundingClientRect().width)));
       restoreReading(reading);
     });
@@ -2677,7 +2677,7 @@ function setState(state) {
   view.state = state;
   if (syncModels() && state) prefetchModels();
   syncWaiting(state);
-  queueMicrotask(() => dispatchEvent(new Event("freehand-state")));   // workspace tools follow the current session
+  queueMicrotask(() => dispatchEvent(new Event("nowt-state")));   // workspace tools follow the current session
   const busy = atWork(state);
   if (!$("title").isContentEditable) {                // being renamed: what the person types stays
     $("title").textContent = state?.title || (document.documentElement.lang === "zh-CN" ? "新建会话" : "New conversation");
@@ -2706,7 +2706,7 @@ function drawTitle() {
   // the open session by its live state: its row is only as fresh as the last overview
   const busy = atWork(st) || rows.some((r) => r.busy && r.id !== view.session);
   const unseen = rows.some((r) => !r.busy && r.id in seen && r.updated > seen[r.id] + 1 && !looking(r.id));
-  document.title = (busy ? "● " : unseen ? "✓ " : "") + (st && st.title ? `${st.title} · Freehand` : "Freehand");
+  document.title = (busy ? "● " : unseen ? "✓ " : "") + (st && st.title ? `${st.title} · Nowt` : "Nowt");
 }
 
 // The model and the effort of this session. Before there is one: those a session started here would get, or those
@@ -2889,7 +2889,7 @@ function hint() {
   const left = stopping ? "Stopping…"
     : busy ? (view.state && view.state.steer ? `Enter steers · ${MOD}Enter queues · Esc stops`
       : `Enter sends for the next step · ${MOD}Enter queues · Esc stops`)
-    : view.state && view.state.elsewhere ? "Working in another Freehand window or terminal: followed here as it goes"
+    : view.state && view.state.elsewhere ? "Working in another Nowt window or terminal: followed here as it goes"
       : `Enter sends · ${MOD}Enter queues · Shift+Enter new line`;
   $("hint").replaceChildren(el("span", "", left));
 }
@@ -2920,9 +2920,9 @@ async function loadOverview(cwd, current = () => true) {
   syncModels();
   const moved = view.cwd !== data.cwd;
   view.cwd = data.cwd;
-  if (moved) queueMicrotask(() => dispatchEvent(new Event("freehand-state")));
+  if (moved) queueMicrotask(() => dispatchEvent(new Event("nowt-state")));
   if (!view.models) prefetchModels();               // so the model picker opens with its list
-  try { localStorage.setItem("freehand.cwd", data.cwd); } catch { /* not kept */ }
+  try { localStorage.setItem("nowt.cwd", data.cwd); } catch { /* not kept */ }
   applyTheme(data.theme);
   if (!view.state || pickerName() !== previousName) drawModel();
   $("about").textContent = "";                        // the version is in Settings, About
@@ -2963,16 +2963,16 @@ const SHOWN = 6;                                      // leave room for both con
 
 // Which sessions the person has seen finished, kept in this browser: a session that ends while they are elsewhere
 // gets a green dot until they open it. One met for the first time counts as seen as it is.
-const seen = (() => { try { return JSON.parse(localStorage.getItem("freehand.seen") || "{}"); } catch { return {}; } })();
+const seen = (() => { try { return JSON.parse(localStorage.getItem("nowt.seen") || "{}"); } catch { return {}; } })();
 function markSeen(id, at) {
   seen[id] = Math.max(seen[id] || 0, at || Date.now() / 1000);
-  try { localStorage.setItem("freehand.seen", JSON.stringify(seen)); } catch { /* private mode: in memory only */ }
+  try { localStorage.setItem("nowt.seen", JSON.stringify(seen)); } catch { /* private mode: in memory only */ }
 }
 
 // Undoing "Mark reviewed" in Activity: the time it was seen goes back to what it was (0, never, makes it unread).
 function unmarkSeen(id, at) {
   seen[id] = at || 0;
-  try { localStorage.setItem("freehand.seen", JSON.stringify(seen)); } catch { /* private mode: in memory only */ }
+  try { localStorage.setItem("nowt.seen", JSON.stringify(seen)); } catch { /* private mode: in memory only */ }
 }
 
 // what sessionRow is about to show: a session met for the first time, or open in sight, counts as seen
@@ -3362,7 +3362,7 @@ const renameSession = guard(async (id, title) => {
 
 const deleteSession = guard(async (id, title) => {
   const sure = await confirmDialog("Delete this session?", `“${title || id}”\nIt is moved to the trash folder in `
-    + "Freehand's home, not erased. The files it changed stay as they are.", "Delete", { danger: true });
+    + "Nowt's home, not erased. The files it changed stay as they are.", "Delete", { danger: true });
   if (!sure) return;
   view.deleting = id;                                 // its "deleted" event is this tab's own doing
   await api(`/api/sessions/${id}/delete`, {});
@@ -3387,14 +3387,14 @@ function welcome(still = false) {
   for (const theme of ["light", "dark"]) {
     const logo = el("img", `on-${theme}`);
     logo.src = `logo-on-${theme}.svg`;
-    logo.alt = "Freehand";
+    logo.alt = "Nowt";
     brand.append(logo);
   }
   box.append(brand);
   const ready = !view.overview || view.overview.ready;
   if (ready && $("notice").querySelector("[data-needs-model]")) notice("");   // connected: said and done
   if (!ready) {
-    box.append(el("h2", "welcome-title", "Welcome to Freehand"));
+    box.append(el("h2", "welcome-title", "Welcome to Nowt"));
     // the services as Models offers them, each with its brand; one opens Models on adding it
     const setup = el("div", "setup");
     setup.append(el("p", "setup-lede", "Pick the service you have an account with to start."));
@@ -3418,17 +3418,17 @@ function welcome(still = false) {
       tile.addEventListener("click", () => connect(tab));
       tiles.append(tile);
     }
-    setup.append(tiles, el("p", "setup-note", "Freehand talks to the service directly, with your own account or key."));
+    setup.append(tiles, el("p", "setup-note", "Nowt talks to the service directly, with your own account or key."));
     box.append(setup);
     return box;
   }
   const title = el("h2", "welcome-title welcome-tagline");
   const lettering = el("img");
   lettering.src = "welcome-tagline.svg";
-  lettering.alt = "Give the model a freehand!";
+  lettering.alt = "Give the model nowt but a shell!";
   title.append(lettering);
   box.append(title);
-  if (!still) window.freehandWelcomeMotion?.(box);
+  if (!still) window.nowtWelcomeMotion?.(box);
   if (view.overview) {                                // the next session's project, or its own persistent folder
     const where = el("button", "chip where");
     where.type = "button";
@@ -3554,8 +3554,8 @@ function stopListening() {
 
 // What is typed (and the images attached) belongs to the session it was typed in, a new session included: switching
 // keeps it there and brings back the other one's. The text outlives a reload (localStorage), the images do not.
-const drafts = (() => { try { return JSON.parse(localStorage.getItem("freehand.drafts") || "{}"); } catch { return {}; } })();
-const draftImages = recall("freehand.draftImages", {}), draftFiles = recall("freehand.draftFiles", {});
+const drafts = (() => { try { return JSON.parse(localStorage.getItem("nowt.drafts") || "{}"); } catch { return {}; } })();
+const draftImages = recall("nowt.draftImages", {}), draftFiles = recall("nowt.draftFiles", {});
 for (const images of Object.values(draftImages)) {
   for (const image of images) {
     const mime = image.mime || (/\.png$/i.test(image.name) ? "image/png" : "image/jpeg");
@@ -3568,18 +3568,18 @@ const draftsTouched = new Set();                      // only these are this tab
 function saveDrafts() {
   clearTimeout(draftTimer);
   try {
-    const stored = JSON.parse(localStorage.getItem("freehand.drafts") || "{}");
+    const stored = JSON.parse(localStorage.getItem("nowt.drafts") || "{}");
     for (const key of draftsTouched) { if (key in drafts) stored[key] = drafts[key]; else delete stored[key]; }
     draftsTouched.clear();
     const keys = Object.keys(stored);
     for (const key of keys.slice(0, Math.max(0, keys.length - 40))) delete stored[key];   // bounded
-    localStorage.setItem("freehand.drafts", JSON.stringify(stored));
-    keep("freehand.draftImages", draftImages);
-    keep("freehand.draftFiles", draftFiles);
+    localStorage.setItem("nowt.drafts", JSON.stringify(stored));
+    keep("nowt.draftImages", draftImages);
+    keep("nowt.draftFiles", draftFiles);
   } catch { /* full or private */ }
 }
 addEventListener("storage", (event) => {               // typed in another tab: known here, for a switch to it
-  if (event.key !== "freehand.drafts") return;
+  if (event.key !== "nowt.drafts") return;
   try {
     const stored = JSON.parse(event.newValue || "{}");
     for (const key of Object.keys(drafts)) if (!(key in stored) && !draftsTouched.has(key)) delete drafts[key];
@@ -3592,7 +3592,7 @@ addEventListener("storage", (event) => {               // typed in another tab: 
 // a reload or a closed window within the wait would lose the last words typed
 addEventListener("pagehide", saveDrafts);
 function keepDraft() {
-  window.freehandSuggestions?.draftChanged();
+  window.nowtSuggestions?.draftChanged();
   const key = draftKey(), had = hasDraft(key);
   if ((drafts[key] || "") !== input.value) draftsTouched.add(key);
   if (input.value) drafts[key] = input.value; else delete drafts[key];
@@ -3628,9 +3628,9 @@ function putInInput(text) {
 // *loading*: the page has just loaded, and the input is empty because nothing has been brought to it yet, not
 // because the draft of the new session was taken out
 function clearSession(loading = false) {
-  window.freehandSuggestions?.leave();
+  window.nowtSuggestions?.leave();
   if (!loading) keepDraft();
-  keep("freehand.lastSession", "");
+  keep("nowt.lastSession", "");
   stopListening();
   clearTimeout(view.retryTimer);
   Object.assign(view, { retry: null, callNodes: new Set(), session: null, stream: null,
@@ -3643,7 +3643,7 @@ function clearSession(loading = false) {
   log.replaceChildren(welcome());
   toBottom();
   setState(null);
-  window.freehandSuggestions?.resume();
+  window.nowtSuggestions?.resume();
   if (view.overview) drawSessions();
   // drawn again under a menu opened meanwhile (a project that has loaded): the menu keeps the focus, and stays open
   if (!document.querySelector(".pop")) $("input").focus();
@@ -3652,7 +3652,7 @@ function clearSession(loading = false) {
 // carry: the session is being made for what is in the input (picking a model, sending): the text and the images
 // stay where they are, instead of the input showing the new session's empty draft
 async function openSession(id, carry = false) {
-  window.freehandSuggestions?.leave();
+  window.nowtSuggestions?.leave();
   const focusStart = typeof document === "undefined" ? null : document.activeElement;
   const load = stopListening();
   const current = () => load === sessionLoad;
@@ -3661,7 +3661,7 @@ async function openSession(id, carry = false) {
     data = await api(`/api/sessions/${id}`);
   } catch (err) {
     if (!current()) return false;
-    window.freehandSuggestions?.resume();
+    window.nowtSuggestions?.resume();
     throw err;
   }
   if (!current()) return false;
@@ -3685,12 +3685,12 @@ async function openSession(id, carry = false) {
     }
   }
   markSeen(id);
-  keep("freehand.lastSession", id);
+  keep("nowt.lastSession", id);
   if (location.hash !== `#${id}`) history.pushState(null, "", `#${id}`);    // Back goes to the one before
   setState(null);
   drawHistory(data.history, atWork(data.state));
   setState(data.state);
-  window.freehandSuggestions?.resume();
+  window.nowtSuggestions?.resume();
   // Focus the loaded conversation now, not after the stream handshake: the person may navigate while it connects.
   if (typeof document === "undefined" || document.activeElement === focusStart
     || document.activeElement === document.body) $("input").focus();
@@ -3767,9 +3767,9 @@ function watchServer(id, stream) {
 }
 
 async function createSession() {
-  const extra = window.freehandNewSession?.() || {};      // a worktree of its own, chosen under the message
+  const extra = window.nowtNewSession?.() || {};      // a worktree of its own, chosen under the message
   const made = (id) => {
-    dispatchEvent(new CustomEvent("freehand-session-created", { detail: { id, ...extra } }));
+    dispatchEvent(new CustomEvent("nowt-session-created", { detail: { id, ...extra } }));
     return id;
   };
   try {
@@ -3781,7 +3781,7 @@ async function createSession() {
     const folder = el("div", "trust-folder");
     folder.title = err.project;
     folder.append(icon("folder"), el("span", "", short(err.project)));
-    about.append(folder, el("p", "", "Either way, commands run with your permissions: Freehand has no sandbox. "
+    about.append(folder, el("p", "", "Either way, commands run with your permissions: Nowt has no sandbox. "
       + "Use a container for code you do not trust."));
     const trusted = await choose("Do you trust the files in this folder?", about, [
       { value: true, label: "Yes, I trust this folder", detail: "Its AGENTS.md and project skills are loaded" },
@@ -3817,7 +3817,7 @@ const input = $("input");
 // ↑ and ↓ go through what you sent, as in a shell and in the terminal: this session's messages first (read back from
 // the session, so in any browser), then what this browser sent in other sessions. Past the newest, ↓ brings back
 // what you were typing.
-const SENT_KEY = "freehand.sent";
+const SENT_KEY = "nowt.sent";
 const backlog = { at: -1, list: [], draft: "" };
 function sentElsewhere() {
   try {
@@ -3853,7 +3853,7 @@ function backlogStep(older) {
 }
 // What the page puts in the input, through the editing commands, so Cmd+Z takes it back.
 function setInput(text, caret = text.length) {
-  window.freehandSuggestions?.editing();
+  window.nowtSuggestions?.editing();
   view.settingInput = true;
   input.focus();
   input.setSelectionRange(0, input.value.length);
@@ -4151,7 +4151,7 @@ async function attachStored(names) {
   for (const read of reads) {
     try {
       const response = await fetch(`/api/sessions/${sid}/images/${read.name}`,
-                                   { headers: window.freehandAuthHeaders() });
+                                   { headers: window.nowtAuthHeaders() });
       if (!response.ok) throw new Error("This image could not be read back");
       const blob = await response.blob();
       const data = await new Promise((resolve, reject) => {
@@ -4237,7 +4237,7 @@ function waitingNode(entry) {
       const images = await Promise.all((entry.images || []).map(async (image) => {
         if (image.data) return image;
         const response = await fetch(`/api/sessions/${sid}/queued-images/${image.picture}`,
-                                     { headers: window.freehandAuthHeaders() });
+                                     { headers: window.nowtAuthHeaders() });
         if (!response.ok) throw new Error("This image could not be read back");
         const blob = await response.blob();
         const url = await new Promise((resolve, reject) => {
@@ -4370,7 +4370,7 @@ async function send(mode = "steer") {
     view.sentPics = null;
     giveBack();
     notice(err.message);
-    if (/freehand login/.test(err.message)) connect("chatgpt");
+    if (/nowt login/.test(err.message)) connect("chatgpt");
   } finally {
     view.sending = false;
   }
@@ -4438,7 +4438,7 @@ function runCommand(text) {
 
 let fileQuery = 0, fileSuggestPending = false;
 function showPopup(items, pick) {
-  if (items.length) window.freehandSuggestions?.cancel();
+  if (items.length) window.nowtSuggestions?.cancel();
   const popup = $("popup");
   view.popupItems = items;
   view.popupPick = pick;
@@ -4607,8 +4607,8 @@ const modelNow = () => (view.state ? view.state.pending?.model || view.state.mod
 // Recent and favorite models are kept per connection: one model ID on two services is two different choices.
 // The lists kept before, one for every connection, are what a connection shows until its own list is first
 // written, so nothing starred disappears; from then on each connection's lists are its own.
-const MODEL_LISTS = { recent: ["freehand.recentByConnection", "freehand.recentModels"],
-                      favorites: ["freehand.favoritesByConnection", "freehand.favoriteModels"] };
+const MODEL_LISTS = { recent: ["nowt.recentByConnection", "nowt.recentModels"],
+                      favorites: ["nowt.favoritesByConnection", "nowt.favoriteModels"] };
 const pickerConnection = () => (view.state ? view.state.connection : view.overview?.connection) || "current";
 const pickerName = () => view.overview?.connection_names?.[pickerConnection()]
   || (view.state || view.overview)?.service || "";
@@ -5047,7 +5047,7 @@ function openDrawer(kind, title, tools, body) {
   $("drawer-body").scrollTop = 0;
   $("drawer").hidden = false;
   $("app").classList.add("drawer");
-  window.freehandPanels?.drawTabs(kind);
+  window.nowtPanels?.drawTabs(kind);
   restoreReading(reading);
   $("app").classList.remove("nav");
   drawSideButtons();
@@ -5077,7 +5077,7 @@ function closeDrawer() {
   view.drawerCommit = null;
   $("drawer").hidden = true;
   $("app").classList.remove("drawer", "nav");
-  window.freehandPanels?.drawTabs(null);
+  window.nowtPanels?.drawTabs(null);
   restoreReading(reading);
   drawSideButtons();
   if (returnFocus) {
@@ -5095,7 +5095,7 @@ let changesRequest = 0;
 function setChanges(data) {
   changesRequest += 1;
   view.changes = data;
-  dispatchEvent(new Event("freehand-changes"));
+  dispatchEvent(new Event("nowt-changes"));
 }
 const refreshChanged = guard(async () => {
   if (!view.session) { setChanges(null); return; }
@@ -5108,7 +5108,7 @@ const refreshChanged = guard(async () => {
 let changedTimer = 0;
 const refreshChangedSoon = () => { clearTimeout(changedTimer); changedTimer = setTimeout(refreshChanged, 700); };
 
-const diffPreferences = { split: recall("freehand.diffSplit", false), wrap: recall("freehand.diffWrap", false) };
+const diffPreferences = { split: recall("nowt.diffSplit", false), wrap: recall("nowt.diffWrap", false) };
 let diffKey = "", diffData = null;
 const showChanges = guard(async (commit, to, background = false) => {
   if (!view.session) { toast("no session yet"); return; }
@@ -5173,9 +5173,9 @@ function drawChanges(preserve = true) {
       n.open = !folded.has(n.dataset.path);
       n.querySelector(".d-body").scrollLeft = horizontal.get(n.dataset.path) || 0;
       const tools = el("div", "d-tools");
-      if (window.freehandWorkbench) {
+      if (window.nowtWorkbench) {
         const comment = el("button", "quiet review-feedback", "Comment / feedback");
-        comment.addEventListener("click", () => window.freehandWorkbench.feedback(n.dataset.path));
+        comment.addEventListener("click", () => window.nowtWorkbench.feedback(n.dataset.path));
         tools.append(comment);
       }
       // one file back as it was before your message; the others stay (undo puts back all of them)
@@ -5187,9 +5187,9 @@ function drawChanges(preserve = true) {
       n.append(tools);
       n.querySelector(".d-body").addEventListener("click", (event) => {
         const num = event.target.closest(".d-num");
-        if (!num || !window.freehandWorkbench) return;
+        if (!num || !window.nowtWorkbench) return;
         const text = num.parentElement.querySelector(".d-text")?.textContent || "";
-        window.freehandWorkbench.feedback(n.dataset.path, num.dataset.line, text);
+        window.nowtWorkbench.feedback(n.dataset.path, num.dataset.line, text);
       });
     });
     const names = { A: "Added", M: "Changed", D: "Removed" };
@@ -5230,7 +5230,7 @@ function drawChanges(preserve = true) {
     button.setAttribute("aria-label", key === "split" ? "Side-by-side diff" : "Wrap diff lines");
     button.addEventListener("click", () => {
       diffPreferences[key] = !diffPreferences[key];
-      keep(key === "split" ? "freehand.diffSplit" : "freehand.diffWrap", diffPreferences[key]);
+      keep(key === "split" ? "nowt.diffSplit" : "nowt.diffWrap", diffPreferences[key]);
       drawChanges();
       $("drawer-tools").querySelectorAll("button")[key === "split" ? 0 : 1]?.focus({ preventScroll: true });
     });
@@ -5423,10 +5423,10 @@ function confirmRewind(id, n) {
         retry.type = "button";
         retry.addEventListener("click", load);
         status.append(retry);
-        if (error.code === "preview_unsupported" && window.freehandWorkbench) {
+        if (error.code === "preview_unsupported" && window.nowtWorkbench) {
           const health = el("button", "btn", "Service health");
           health.type = "button";
-          health.addEventListener("click", () => { done(null); window.freehandWorkbench.open("health"); });
+          health.addEventListener("click", () => { done(null); window.nowtWorkbench.open("health"); });
           status.append(health);
         }
       }
@@ -5588,18 +5588,18 @@ const showContext = guard(async () => {
 const TABS = [["defaults", "General"], ["appearance", "Appearance"], ["shortcuts", "Shortcuts"],
               ["account", "Models"], ["context", "Context"], ["mcp", "MCP servers"], ["skills", "Skills"],
               ["usage", "Usage"], ["workspaces", "Workspaces"], ["trash", "Trash"], ["about", "About"]];
-const SETTINGS_GROUPS = { mcp: "Tools", usage: "Data", about: "Freehand" };
+const SETTINGS_GROUPS = { mcp: "Tools", usage: "Data", about: "Nowt" };
 // what each page is for, under its title: one line, in the person's terms
 const SETTINGS_HEADS = {
-  defaults: ["General", "How conversations behave, and when Freehand asks for your attention."],
+  defaults: ["General", "How conversations behave, and when Nowt asks for your attention."],
   appearance: ["Appearance", "Theme, type and spacing. The theme follows you to every window."],
   shortcuts: ["Shortcuts", "Keys for what you do most. Choose one and press the new keys."],
-  account: ["Models", "The model new conversations use, and how Freehand reaches it. Open conversations keep theirs."],
+  account: ["Models", "The model new conversations use, and how Nowt reaches it. Open conversations keep theirs."],
   context: ["Context", "What happens when a long conversation outgrows the model's context window."],
-  mcp: ["MCP servers", "Tools from MCP servers. The model reaches them from bash with freehand mcp."],
+  mcp: ["MCP servers", "Tools from MCP servers. The model reaches them from bash with nowt mcp."],
   skills: ["Skills", "Instructions you keep for particular kinds of task, read by the model when one matches."],
   usage: ["Usage", "What your conversations cost, estimated from the tokens they used."],
-  workspaces: ["Workspaces", "Folders Freehand made so a conversation could work apart from your checkout."],
+  workspaces: ["Workspaces", "Folders Nowt made so a conversation could work apart from your checkout."],
   trash: ["Trash", "Deleted conversations, with their history, until you delete them for good."],
   about: ["About", ""],
 };
@@ -5687,7 +5687,7 @@ async function openSettings(tab = null, adding = null) {
   let poll = 0;
   // a question asked in place (a dialog cannot open over this one): what would be removed or replaced
   let confirming = null, notifyNote = "";
-  window.freehandWorkbench?.resetModels(adding);
+  window.nowtWorkbench?.resetModels(adding);
   const progressSession = view.session;
   const communicationScopes = {progress_updates: progressSession ? "current" : "defaults",
     next_question: progressSession ? "current" : "defaults"};
@@ -5744,7 +5744,7 @@ async function openSettings(tab = null, adding = null) {
       account() {
         const modelSettings = el("div", "settings-more model-settings");
         pane.append(modelSettings);
-        window.freehandWorkbench?.render("models", modelSettings, {connectionId: modelConnection,
+        window.nowtWorkbench?.render("models", modelSettings, {connectionId: modelConnection,
           selected: (id) => { modelConnection = id; }, saved: async () => {
           if (!alive()) return;
           data = await api(settingsUrl);
@@ -5787,7 +5787,7 @@ async function openSettings(tab = null, adding = null) {
           let shown = control, detail = words.detail;
           if (!supported) {
             detail = words.restart;
-            if (window.freehandDesktop?.restartService) {
+            if (window.nowtDesktop?.restartService) {
               shown = el("button", "btn", "Restart service…");
               shown.type = "button";
               shown.addEventListener("click", async () => {
@@ -5795,14 +5795,14 @@ async function openSettings(tab = null, adding = null) {
                   + "will be closed. Conversations and saved drafts are kept.", "Restart")) return;
                 shown.disabled = true;
                 try {
-                  keepDraft(); saveDrafts(); await window.freehandStorage.flush();
-                  await window.freehandDesktop.restartService();
+                  keepDraft(); saveDrafts(); await window.nowtStorage.flush();
+                  await window.nowtDesktop.restartService();
                 } catch (err) { toast(err.message); }
                 finally { shown.disabled = false; }
               });
             } else {
               shown = el("span", "hand", "Restart required");
-              detail += " Stop and restart freehand web, then reopen its address.";
+              detail += " Stop and restart nowt web, then reopen its address.";
             }
           }
           const row = card(words.title, detail, shown);
@@ -5851,9 +5851,9 @@ async function openSettings(tab = null, adding = null) {
           option.value = value;
           editors.append(option);
         }
-        editors.value = recall("freehand.editor", "code");
+        editors.value = recall("nowt.editor", "code");
         editors.setAttribute("aria-label", "Open files in");
-        editors.addEventListener("change", () => keep("freehand.editor", editors.value));
+        editors.addEventListener("change", () => keep("nowt.editor", editors.value));
         pane.append(card("Open files in", "The editor that Open in editor uses", editors));
         pane.append(el("h3", "", "Notifications"));
         const blocked = "Notifications are blocked for this page: allow them in the browser's settings for this "
@@ -5879,7 +5879,7 @@ async function openSettings(tab = null, adding = null) {
         if (notifyNote) pane.append(el("p", "lede warn", notifyNote));
         const limits = el("div", "settings-more");
         pane.append(limits);
-        window.freehandWorkbench?.render("limits", limits);
+        window.nowtWorkbench?.render("limits", limits);
       },
       mcp() {
         pane.append(el("h3", "", "Servers"));
@@ -5979,7 +5979,7 @@ async function openSettings(tab = null, adding = null) {
         mark.src = "favicon.svg";
         mark.alt = "";
         const words = el("div");
-        words.append(el("b", "", `Freehand ${data.version}`),
+        words.append(el("b", "", `Nowt ${data.version}`),
                      el("span", "", "One loop, one bash tool, and a transcript the model edits itself."));
         hero.append(mark, words);
         pane.append(hero, el("h3", "", "Where things are"));
@@ -5991,8 +5991,8 @@ async function openSettings(tab = null, adding = null) {
           row.querySelector(".what span")?.classList.add("mono");
           pane.append(row);
         }
-        pane.append(el("p", "lede", "The terminal has the same conversations: freehand -c continues the latest one "
-          + "here, freehand --resume picks one."));
+        pane.append(el("p", "lede", "The terminal has the same conversations: nowt -c continues the latest one "
+          + "here, nowt --resume picks one."));
       },
     };
 
@@ -6019,15 +6019,15 @@ async function openSettings(tab = null, adding = null) {
         }
         return;
       }
-      if (WORKBENCH_TABS[tab]) { window.freehandWorkbench?.render(WORKBENCH_TABS[tab], pane); return; }
+      if (WORKBENCH_TABS[tab]) { window.nowtWorkbench?.render(WORKBENCH_TABS[tab], pane); return; }
       panes[tab]();
       // a page of the workbench's with this one's own part: the person's skills above the rest, the service's
       // health below what this is
       const extra = { skills: "skills", about: "health" }[tab];
-      if (extra && window.freehandWorkbench) {
+      if (extra && window.nowtWorkbench) {
         const more = el("div", "settings-more");
         if (tab === "skills") pane.prepend(more); else pane.append(more);
-        window.freehandWorkbench.render(extra, more);
+        window.nowtWorkbench.render(extra, more);
       }
     };
     for (const [id, label] of TABS) {
@@ -6093,7 +6093,7 @@ const composing = (event) => Boolean(event.isComposing || event.keyCode === 229)
 $("composer").addEventListener("submit", (event) => { event.preventDefault(); send(); });
 input.addEventListener("input", (event) => {
   if (view.settingInput) return;
-  window.freehandSuggestions?.editing();
+  window.nowtSuggestions?.editing();
   backlog.at = -1;
   grow();
   if (event.inputType === "insertLineBreak") revealLastLine();
@@ -6103,12 +6103,12 @@ input.addEventListener("keydown", (event) => {
   if (composing(event)) return;
   const menu = view.popupItems.length > 0;
   if (!menu && !fileSuggestPending && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
-      && (event.key === "Tab" || event.key === "ArrowRight") && window.freehandSuggestions?.accept()) {
+      && (event.key === "Tab" || event.key === "ArrowRight") && window.nowtSuggestions?.accept()) {
     event.preventDefault();
   } else if (!menu && !fileSuggestPending && event.key === "Escape" && !$("next-question").hidden) {
     event.preventDefault();
     event.stopPropagation();
-    window.freehandSuggestions?.cancel();
+    window.nowtSuggestions?.cancel();
   } else if (menu && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
     event.preventDefault();
     const n = view.popupItems.length;
@@ -6392,7 +6392,7 @@ const removeProject = guard(async (p) => {
   const next = sessionGroups(view.overview).find((other) => other.path !== p.path && !other.missing);
   if (p.path !== view.cwd) await loadOverview();
   else if (next) await openFolder(next.path);
-  else { toast("this is the folder Freehand was opened in: it stays"); return; }
+  else { toast("this is the folder Nowt was opened in: it stays"); return; }
   toast("removed from the sidebar; its sessions are kept");
 });
 $("add-project").addEventListener("click", () => addProject());
@@ -6549,7 +6549,7 @@ if (desktop && desktop.onCommand) {                   // the application menu's 
     }
     else if (name === "folder" && value) addProject(value);
     else if (name === "sidebar") toggleSide();
-    else if (name === "workbench") window.freehandWorkbench?.open(value);
+    else if (name === "workbench") window.nowtWorkbench?.open(value);
     else if (name === "session" && value && value !== view.session) guard(openSession)(value);   // its notification
   });
 }
@@ -6570,10 +6570,10 @@ window.addEventListener("hashchange", () => {
 
 (async function start() {
   const initialLoad = sessionLoad;
-  const wanted = location.hash.slice(1) || recall("freehand.lastSession", "");             // read now: a first message sent meanwhile sets the hash too
+  const wanted = location.hash.slice(1) || recall("nowt.lastSession", "");             // read now: a first message sent meanwhile sets the hash too
   try {
     // the folder last looked at (a server kept in the background was started in some other one)
-    const last = (() => { try { return localStorage.getItem("freehand.cwd"); } catch { return null; } })();
+    const last = (() => { try { return localStorage.getItem("nowt.cwd"); } catch { return null; } })();
     const saved = desktop?.lastFolder ? await desktop.lastFolder() : desktop ? null : undefined;
     const folder = last === "null" ? null : last || saved;
     await loadOverview(folder).catch(() => loadOverview(desktop ? null : undefined));

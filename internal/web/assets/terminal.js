@@ -365,5 +365,5 @@
 
   const api = { Screen, keyInput, render, wide };
   if (typeof module !== "undefined") module.exports = api;
-  else globalThis.FreehandTerminal = api;
+  else globalThis.NowtTerminal = api;
 })();

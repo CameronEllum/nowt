@@ -12,7 +12,7 @@ import (
 
 func TestCatalogYAMLAndFetchAndIcons(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("NOWT_HOME", home)
 
 	// Without models.yaml on disk, nothing is bundled
 	if b := Bundled(); len(b) != 0 {

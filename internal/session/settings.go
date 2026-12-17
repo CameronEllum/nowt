@@ -8,9 +8,9 @@ import (
 	"runtime"
 	"strings"
 
-	"freehand/internal/auth"
-	"freehand/internal/platform"
-	fhruntime "freehand/internal/runtime"
+	"nowt/internal/auth"
+	"nowt/internal/platform"
+	fhruntime "nowt/internal/runtime"
 )
 
 type SettingsError struct {
@@ -31,7 +31,7 @@ type ServiceSpec struct {
 	NeedsDep   bool   // Azure deployment
 }
 
-// Built-in 21 KEY_SERVICES + 2 GOOGLE_SERVICES matching upstream FreeHand.
+// Built-in 21 KEY_SERVICES + 2 GOOGLE_SERVICES matching upstream Nowt.
 var Services = map[string]ServiceSpec{
 	"openai":         {ID: "openai", Label: "OpenAI", Provider: fhruntime.ProviderResponses, APIBase: "https://api.openai.com/v1", APIKeyEnv: "OPENAI_API_KEY"},
 	"anthropic":      {ID: "anthropic", Label: "Anthropic", Provider: fhruntime.ProviderAnthropic, APIBase: "https://api.anthropic.com", APIKeyEnv: "ANTHROPIC_API_KEY"},
@@ -67,22 +67,22 @@ var DefaultModels = map[string]string{
 }
 
 func SettingsPath() string {
-	return filepath.Join(platform.FreehandHome(), "config.yaml")
+	return filepath.Join(platform.NowtHome(), "config.yaml")
 }
 
 func LegacySettingsPath() string {
-	return filepath.Join(platform.FreehandHome(), "config.json")
+	return filepath.Join(platform.NowtHome(), "config.json")
 }
 
 func SettingsLockPath() string {
-	return filepath.Join(platform.FreehandHome(), "config.lock")
+	return filepath.Join(platform.NowtHome(), "config.lock")
 }
 
 func WithSettingsLock(fn func() error) error {
 	return platform.WithFileLock(SettingsLockPath(), fn)
 }
 
-// ReadSettings strictly reads and validates ~/.freehand/config.yaml (falling back to legacy config.json).
+// ReadSettings strictly reads and validates ~/.nowt/config.yaml (falling back to legacy config.json).
 func ReadSettings() (map[string]any, error) {
 	p := SettingsPath()
 	raw, err := os.ReadFile(p)
@@ -394,7 +394,7 @@ func CredentialsProblem(cfg map[string]any) string {
 		if p, ok := reg.Get("copilot"); ok && p.HasLogin(store) {
 			return ""
 		}
-		return "Not signed in to GitHub Copilot. Run `freehand login copilot` or set COPILOT_GITHUB_TOKEN."
+		return "Not signed in to GitHub Copilot. Run `nowt login copilot` or set COPILOT_GITHUB_TOKEN."
 	}
 	if authMode == "none" {
 		return ""
@@ -409,14 +409,14 @@ func CredentialsProblem(cfg map[string]any) string {
 			return fmt.Sprintf("OAuth plugin %q is not installed.", plugName)
 		}
 		if !p.HasLogin(store) {
-			return fmt.Sprintf("Not signed in with %s. Run `freehand login %s`.", p.Info().Label, plugName)
+			return fmt.Sprintf("Not signed in with %s. Run `nowt login %s`.", p.Info().Label, plugName)
 		}
 		return ""
 	}
 	if authMode != "auto" && authMode != "chatgpt" && authMode != "api_key" {
 		if p, ok := reg.Get(authMode); ok {
 			if !p.HasLogin(store) {
-				return fmt.Sprintf("Not signed in with %s. Run `freehand login %s`.", p.Info().Label, authMode)
+				return fmt.Sprintf("Not signed in with %s. Run `nowt login %s`.", p.Info().Label, authMode)
 			}
 			return ""
 		}
@@ -425,10 +425,10 @@ func CredentialsProblem(cfg map[string]any) string {
 		if store.HasChatGPTLogin() {
 			return ""
 		}
-		return "Not signed in with ChatGPT. Run `freehand login`."
+		return "Not signed in with ChatGPT. Run `nowt login`."
 	}
 	if authMode == "chatgpt" {
-		return "Not signed in with ChatGPT. Run `freehand login`."
+		return "Not signed in with ChatGPT. Run `nowt login`."
 	}
 	envName := fhruntime.KeyEnv(cfg, prov)
 	if envName != "" {
@@ -438,13 +438,13 @@ func CredentialsProblem(cfg map[string]any) string {
 		if store.APIKeys()[envName] != "" {
 			return ""
 		}
-		return fmt.Sprintf("Missing credentials (%s). Run `freehand login` or set %s.", envName, envName)
+		return fmt.Sprintf("Missing credentials (%s). Run `nowt login` or set %s.", envName, envName)
 	}
 	if prov == fhruntime.ProviderChat && fhruntime.CfgString(cfg, "api_base", "") != "" {
 		// OpenAI-compatible local server without key_env
 		return ""
 	}
-	return "Missing credentials. Run `freehand login` or set an API key."
+	return "Missing credentials. Run `nowt login` or set an API key."
 }
 
 // ServiceOf infers the built-in service ID for a provider + api_base, or "".
@@ -463,7 +463,7 @@ func ServiceOf(provider, apiBase string) string {
 }
 
 func UserFile() string {
-	p := filepath.Join(platform.FreehandHome(), "AGENTS.md")
+	p := filepath.Join(platform.NowtHome(), "AGENTS.md")
 	if info, err := os.Stat(p); err == nil && !info.IsDir() {
 		return p
 	}

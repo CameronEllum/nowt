@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/connections"
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/session"
+	"nowt/internal/connections"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
 )
 
 func cmdCheck(args []string) int {

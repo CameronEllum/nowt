@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/platform"
+	"nowt/internal/platform"
 )
 
-// DeclarativeManifest defines a JSON-configured OAuth2 plugin loaded from $FREEHAND_HOME/plugins/auth/*.json.
+// DeclarativeManifest defines a JSON-configured OAuth2 plugin loaded from $NOWT_HOME/plugins/auth/*.json.
 type DeclarativeManifest struct {
 	Name            string            `json:"name"`
 	Label           string            `json:"label"`
@@ -238,7 +238,7 @@ func (p *DeclarativePlugin) loginPKCE(ctx context.Context, store *Store, opts Lo
 		fields[k] = v
 	}
 
-	tok, status, body, err := PostForm(ctx, p.client, p.manifest.TokenURL, fields, "freehand")
+	tok, status, body, err := PostForm(ctx, p.client, p.manifest.TokenURL, fields, "nowt")
 	if err != nil {
 		return nil, false, &AuthError{Message: fmt.Sprintf("OAuth token exchange failed (HTTP %d, %s)", status, ParseOAuthErrorCode(body))}
 	}
@@ -286,7 +286,7 @@ func (p *DeclarativePlugin) loginDeviceCode(ctx context.Context, store *Store, o
 		p.manifest.ExtraAuthorize,
 		extraToken,
 		opts,
-		"freehand",
+		"nowt",
 	)
 	if err != nil {
 		return nil, false, err
@@ -325,7 +325,7 @@ func (p *DeclarativePlugin) loginClientCredentials(ctx context.Context, store *S
 	for k, v := range p.manifest.ExtraToken {
 		fields[k] = v
 	}
-	tok, status, body, err := PostForm(ctx, p.client, p.manifest.TokenURL, fields, "freehand")
+	tok, status, body, err := PostForm(ctx, p.client, p.manifest.TokenURL, fields, "nowt")
 	if err != nil {
 		return nil, false, &AuthError{Message: fmt.Sprintf("client_credentials token request failed (HTTP %d, %s)", status, ParseOAuthErrorCode(body))}
 	}
@@ -342,7 +342,7 @@ func (p *DeclarativePlugin) loginClientCredentials(ctx context.Context, store *S
 
 func (p *DeclarativePlugin) Token(ctx context.Context, store *Store, forceRefresh bool) (*Credential, error) {
 	if store == nil {
-		return nil, &NeedLoginError{Message: fmt.Sprintf("not signed in with %s; run `freehand login %s`", p.manifest.Label, p.manifest.Name)}
+		return nil, &NeedLoginError{Message: fmt.Sprintf("not signed in with %s; run `nowt login %s`", p.manifest.Label, p.manifest.Name)}
 	}
 	cred := store.ActivePluginCredential(p.manifest.Name)
 	if cred == nil {
@@ -350,7 +350,7 @@ func (p *DeclarativePlugin) Token(ctx context.Context, store *Store, forceRefres
 			newCred, _, err := p.loginClientCredentials(ctx, store)
 			return newCred, err
 		}
-		return nil, &NeedLoginError{Message: fmt.Sprintf("not signed in with %s; run `freehand login %s`", p.manifest.Label, p.manifest.Name)}
+		return nil, &NeedLoginError{Message: fmt.Sprintf("not signed in with %s; run `nowt login %s`", p.manifest.Label, p.manifest.Name)}
 	}
 	now := float64(time.Now().Unix())
 	if !forceRefresh && cred.AccessToken != "" && (cred.ExpiresAt <= 0 || cred.ExpiresAt-RefreshMarginS > now) {
@@ -361,14 +361,14 @@ func (p *DeclarativePlugin) Token(ctx context.Context, store *Store, forceRefres
 		return newCred, err
 	}
 	if cred.RefreshToken == "" {
-		return nil, &NeedLoginError{Message: fmt.Sprintf("%s token expired and has no refresh token; run `freehand login %s`", p.manifest.Label, p.manifest.Name)}
+		return nil, &NeedLoginError{Message: fmt.Sprintf("%s token expired and has no refresh token; run `nowt login %s`", p.manifest.Label, p.manifest.Name)}
 	}
 
 	var refreshed *Credential
 	err := store.WithLock(func() error {
 		locked := store.ActivePluginCredential(p.manifest.Name)
 		if locked == nil || locked.RefreshToken == "" {
-			return &NeedLoginError{Message: fmt.Sprintf("not signed in with %s; run `freehand login %s`", p.manifest.Label, p.manifest.Name)}
+			return &NeedLoginError{Message: fmt.Sprintf("not signed in with %s; run `nowt login %s`", p.manifest.Label, p.manifest.Name)}
 		}
 		now = float64(time.Now().Unix())
 		if !forceRefresh && locked.AccessToken != "" && locked.ExpiresAt-RefreshMarginS > now {
@@ -386,12 +386,12 @@ func (p *DeclarativePlugin) Token(ctx context.Context, store *Store, forceRefres
 		if p.manifest.Resource != "" {
 			fields["resource"] = p.manifest.Resource
 		}
-		tok, status, body, err := PostForm(ctx, p.client, p.manifest.TokenURL, fields, "freehand")
+		tok, status, body, err := PostForm(ctx, p.client, p.manifest.TokenURL, fields, "nowt")
 		if err != nil {
 			code := ParseOAuthErrorCode(body)
 			if status >= 400 && TerminalRefreshErrors[code] {
 				_ = store.ClearPluginCredential(p.manifest.Name)
-				return &NeedLoginError{Message: fmt.Sprintf("%s sign-in is no longer valid (%s); run `freehand login %s`", p.manifest.Label, code, p.manifest.Name)}
+				return &NeedLoginError{Message: fmt.Sprintf("%s sign-in is no longer valid (%s); run `nowt login %s`", p.manifest.Label, code, p.manifest.Name)}
 			}
 			return &AuthError{Message: fmt.Sprintf("%s token refresh failed (HTTP %d, %s)", p.manifest.Label, status, code)}
 		}
@@ -447,7 +447,7 @@ func (p *DeclarativePlugin) Logout(ctx context.Context, store *Store) (bool, err
 		if sec := p.clientSecret(); sec != "" {
 			fields["client_secret"] = sec
 		}
-		_, _, _, err := PostForm(ctx, p.client, p.manifest.RevocationURL, fields, "freehand")
+		_, _, _, err := PostForm(ctx, p.client, p.manifest.RevocationURL, fields, "nowt")
 		revoked = err == nil
 	}
 	if err := store.ClearPluginCredential(p.manifest.Name); err != nil {

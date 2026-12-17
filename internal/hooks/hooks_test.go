@@ -7,12 +7,12 @@ import (
 	"runtime"
 	"testing"
 
-	"freehand/internal/session"
+	"nowt/internal/session"
 )
 
 func TestPreBashHookBlocking(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("NOWT_HOME", home)
 
 	var cmdStr string
 	if runtime.GOOS == "windows" {

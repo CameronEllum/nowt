@@ -280,6 +280,133 @@ var blackboardChars = map[rune]rune{
 	'C': 'ℂ', 'H': 'ℍ', 'N': 'ℕ', 'P': 'ℙ', 'Q': 'ℚ', 'R': 'ℝ', 'Z': 'ℤ',
 }
 
+// boldAlnum maps a base character to its Mathematical Alphanumeric bold and bold-italic forms,
+// {upright, italic}. A terminal has no style channel inside a 2D math box, so \mathbf and
+// \boldsymbol are carried by the codepoints themselves; runes without a bold form pass through.
+var boldAlnum = map[rune][2]rune{
+	0x0030: {0x1D7CE, 0x1D7CE},
+	0x0031: {0x1D7CF, 0x1D7CF},
+	0x0032: {0x1D7D0, 0x1D7D0},
+	0x0033: {0x1D7D1, 0x1D7D1},
+	0x0034: {0x1D7D2, 0x1D7D2},
+	0x0035: {0x1D7D3, 0x1D7D3},
+	0x0036: {0x1D7D4, 0x1D7D4},
+	0x0037: {0x1D7D5, 0x1D7D5},
+	0x0038: {0x1D7D6, 0x1D7D6},
+	0x0039: {0x1D7D7, 0x1D7D7},
+	0x0041: {0x1D400, 0x1D468},
+	0x0042: {0x1D401, 0x1D469},
+	0x0043: {0x1D402, 0x1D46A},
+	0x0044: {0x1D403, 0x1D46B},
+	0x0045: {0x1D404, 0x1D46C},
+	0x0046: {0x1D405, 0x1D46D},
+	0x0047: {0x1D406, 0x1D46E},
+	0x0048: {0x1D407, 0x1D46F},
+	0x0049: {0x1D408, 0x1D470},
+	0x004A: {0x1D409, 0x1D471},
+	0x004B: {0x1D40A, 0x1D472},
+	0x004C: {0x1D40B, 0x1D473},
+	0x004D: {0x1D40C, 0x1D474},
+	0x004E: {0x1D40D, 0x1D475},
+	0x004F: {0x1D40E, 0x1D476},
+	0x0050: {0x1D40F, 0x1D477},
+	0x0051: {0x1D410, 0x1D478},
+	0x0052: {0x1D411, 0x1D479},
+	0x0053: {0x1D412, 0x1D47A},
+	0x0054: {0x1D413, 0x1D47B},
+	0x0055: {0x1D414, 0x1D47C},
+	0x0056: {0x1D415, 0x1D47D},
+	0x0057: {0x1D416, 0x1D47E},
+	0x0058: {0x1D417, 0x1D47F},
+	0x0059: {0x1D418, 0x1D480},
+	0x005A: {0x1D419, 0x1D481},
+	0x0061: {0x1D41A, 0x1D482},
+	0x0062: {0x1D41B, 0x1D483},
+	0x0063: {0x1D41C, 0x1D484},
+	0x0064: {0x1D41D, 0x1D485},
+	0x0065: {0x1D41E, 0x1D486},
+	0x0066: {0x1D41F, 0x1D487},
+	0x0067: {0x1D420, 0x1D488},
+	0x0068: {0x1D421, 0x1D489},
+	0x0069: {0x1D422, 0x1D48A},
+	0x006A: {0x1D423, 0x1D48B},
+	0x006B: {0x1D424, 0x1D48C},
+	0x006C: {0x1D425, 0x1D48D},
+	0x006D: {0x1D426, 0x1D48E},
+	0x006E: {0x1D427, 0x1D48F},
+	0x006F: {0x1D428, 0x1D490},
+	0x0070: {0x1D429, 0x1D491},
+	0x0071: {0x1D42A, 0x1D492},
+	0x0072: {0x1D42B, 0x1D493},
+	0x0073: {0x1D42C, 0x1D494},
+	0x0074: {0x1D42D, 0x1D495},
+	0x0075: {0x1D42E, 0x1D496},
+	0x0076: {0x1D42F, 0x1D497},
+	0x0077: {0x1D430, 0x1D498},
+	0x0078: {0x1D431, 0x1D499},
+	0x0079: {0x1D432, 0x1D49A},
+	0x007A: {0x1D433, 0x1D49B},
+	0x0393: {0x1D6AA, 0x1D71E},
+	0x0394: {0x1D6AB, 0x1D71F},
+	0x0398: {0x1D6AF, 0x1D723},
+	0x039B: {0x1D6B2, 0x1D726},
+	0x039E: {0x1D6B5, 0x1D729},
+	0x03A0: {0x1D6B7, 0x1D72B},
+	0x03A3: {0x1D6BA, 0x1D72E},
+	0x03A5: {0x1D6BC, 0x1D730},
+	0x03A6: {0x1D6BD, 0x1D731},
+	0x03A8: {0x1D6BF, 0x1D733},
+	0x03A9: {0x1D6C0, 0x1D734},
+	0x03B1: {0x1D6C2, 0x1D736},
+	0x03B2: {0x1D6C3, 0x1D737},
+	0x03B3: {0x1D6C4, 0x1D738},
+	0x03B4: {0x1D6C5, 0x1D739},
+	0x03B5: {0x1D6C6, 0x1D73A},
+	0x03B6: {0x1D6C7, 0x1D73B},
+	0x03B7: {0x1D6C8, 0x1D73C},
+	0x03B8: {0x1D6C9, 0x1D73D},
+	0x03B9: {0x1D6CA, 0x1D73E},
+	0x03BA: {0x1D6CB, 0x1D73F},
+	0x03BB: {0x1D6CC, 0x1D740},
+	0x03BC: {0x1D6CD, 0x1D741},
+	0x03BD: {0x1D6CE, 0x1D742},
+	0x03BE: {0x1D6CF, 0x1D743},
+	0x03C0: {0x1D6D1, 0x1D745},
+	0x03C1: {0x1D6D2, 0x1D746},
+	0x03C2: {0x1D6D3, 0x1D747},
+	0x03C3: {0x1D6D4, 0x1D748},
+	0x03C4: {0x1D6D5, 0x1D749},
+	0x03C5: {0x1D6D6, 0x1D74A},
+	0x03C6: {0x1D6D7, 0x1D74B},
+	0x03C7: {0x1D6D8, 0x1D74C},
+	0x03C8: {0x1D6D9, 0x1D74D},
+	0x03C9: {0x1D6DA, 0x1D74E},
+	0x03D1: {0x1D6DD, 0x1D751},
+	0x03D5: {0x1D6DF, 0x1D753},
+	0x03D6: {0x1D6E1, 0x1D755},
+	0x03F1: {0x1D6E0, 0x1D754},
+	0x2202: {0x1D6DB, 0x1D74F},
+	0x2207: {0x1D6C1, 0x1D735},
+}
+
+// boldMathStyle rewrites the styled letters of an already rendered expression. Combining marks
+// and layout runes are left alone, so an accented bold letter keeps its accent.
+func boldMathStyle(inner string, italic bool) string {
+	idx := 0
+	if italic {
+		idx = 1
+	}
+	var b strings.Builder
+	b.Grow(len(inner) * 2)
+	for _, r := range inner {
+		if forms, ok := boldAlnum[r]; ok {
+			r = forms[idx]
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 var relationSymbols = map[string]bool{
 	"=": true, "<": true, ">": true,
 	"≤": true, "≥": true, "≠": true, "≈": true, "≡": true, "≅": true, "∼": true, "≃": true,
@@ -653,7 +780,15 @@ func (p *texParser) parseAtom(prev atomKind) (mathBox, bool, atomKind, bool) {
 			raw := p.readGroupRaw()
 			return newMathTextBox(raw), false, kindOperand, true
 
-		case "mathrm", "mathbf", "mathit", "mathsf", "mathtt", "mathcal", "mathfrak", "mathscr", "boldsymbol", "bm", "pmb":
+		case "mathbf", "pmb":
+			raw := p.readGroupRaw()
+			return newMathTextBox(boldMathStyle(RenderInlineMath(raw), false)), false, kindOperand, true
+
+		case "boldsymbol", "bm":
+			raw := p.readGroupRaw()
+			return newMathTextBox(boldMathStyle(RenderInlineMath(raw), true)), false, kindOperand, true
+
+		case "mathrm", "mathit", "mathsf", "mathtt", "mathcal", "mathfrak", "mathscr":
 			raw := p.readGroupRaw()
 			return p.parseSub(raw), false, kindOperand, true
 
@@ -661,7 +796,7 @@ func (p *texParser) parseAtom(prev atomKind) (mathBox, bool, atomKind, bool) {
 			raw := p.readGroupRaw()
 			return newMathTextBox(strings.TrimSpace(raw)), false, kindFunc, true
 
-		case "hat", "widehat", "bar", "overline", "vec", "tilde", "widetilde", "dot", "ddot", "dddot":
+		case "hat", "widehat", "bar", "overline", "vec", "tilde", "widetilde", "dot", "ddot", "dddot", "ddddot":
 			raw := p.readGroupRaw()
 			inner := RenderInlineMath(raw)
 			comb := map[string]string{
@@ -675,11 +810,18 @@ func (p *texParser) parseAtom(prev atomKind) (mathBox, bool, atomKind, bool) {
 				"dot":       "\u0307",
 				"ddot":      "\u0308",
 				"dddot":     "\u20db",
+				"ddddot":    "\u20dc",
 			}[cmd]
-			if uniseg.GraphemeClusterCount(inner) == 1 {
-				return newMathTextBox(inner + comb), false, kindOperand, true
+			// The mark rides on the first letter of the base: \ddot{x} and \ddot{AB} put it on A.
+			first, rest, _, _ := uniseg.FirstGraphemeClusterInString(inner, -1)
+			if first == "" {
+				return newMathTextBox(cmd + "(" + inner + ")"), false, kindOperand, true
 			}
-			return newMathTextBox(cmd + "(" + inner + ")"), false, kindOperand, true
+			// Wide accents cannot stretch in a cell grid; over more than one letter keep the source.
+			if rest != "" && (cmd == "widehat" || cmd == "widetilde") {
+				return newMathTextBox(cmd + "(" + inner + ")"), false, kindOperand, true
+			}
+			return newMathTextBox(first + comb + rest), false, kindOperand, true
 
 		case "left":
 			p.skipSpace()

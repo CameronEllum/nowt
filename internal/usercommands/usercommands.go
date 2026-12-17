@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"freehand/internal/platform"
-	"freehand/internal/session"
+	"nowt/internal/platform"
+	"nowt/internal/session"
 )
 
 var nameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,39}$`)
@@ -68,12 +68,12 @@ func Available(cwd string, project bool, taken []string) []Command {
 	}
 
 	var cmdDirs []string
-	cmdDirs = append(cmdDirs, filepath.Join(platform.FreehandHome(), "commands"))
+	cmdDirs = append(cmdDirs, filepath.Join(platform.NowtHome(), "commands"))
 	if project && cwd != "" {
 		if gr := session.GitRoot(cwd); gr != "" && gr != cwd {
-			cmdDirs = append(cmdDirs, filepath.Join(gr, ".freehand", "commands"))
+			cmdDirs = append(cmdDirs, filepath.Join(gr, ".nowt", "commands"))
 		}
-		cmdDirs = append(cmdDirs, filepath.Join(cwd, ".freehand", "commands"))
+		cmdDirs = append(cmdDirs, filepath.Join(cwd, ".nowt", "commands"))
 	}
 
 	for _, dir := range cmdDirs {

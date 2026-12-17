@@ -12,7 +12,7 @@ import (
 
 func TestCLIVersionAuthPluginsDoctorAndHeadlessJSON(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("NOWT_HOME", home)
 	t.Setenv("CLI_TEST_KEY", "sk-cli-test")
 
 	if rc := Main([]string{"--version"}); rc != 0 {
@@ -106,5 +106,38 @@ func TestCLIVersionAuthPluginsDoctorAndHeadlessJSON(t *testing.T) {
 	}
 	if rc := Main([]string{"models", "--provider", "opencode-go", "--yaml"}); rc != 0 {
 		t.Fatalf("models --yaml failed: %d", rc)
+	}
+}
+
+func TestContinueIsDefaultAndCanBeDisabled(t *testing.T) {
+	opts, _, _, _, err := parseTopLevel([]string{})
+	if err != nil || !opts.Continue || opts.ContinueExplicit {
+		t.Fatalf("bare invocation should continue by default without being explicit: %+v err=%v", opts, err)
+	}
+	opts, _, _, _, err = parseTopLevel([]string{"-c"})
+	if err != nil || !opts.Continue || !opts.ContinueExplicit {
+		t.Fatalf("-c should be explicit continue: %+v err=%v", opts, err)
+	}
+	opts, _, _, _, err = parseTopLevel([]string{"--no-continue"})
+	if err != nil || opts.Continue {
+		t.Fatalf("--no-continue should start a new session: %+v err=%v", opts, err)
+	}
+	opts, _, _, _, err = parseTopLevel([]string{"--no-continue", "-p", "task"})
+	if err != nil || opts.Continue || !opts.HasPrint || opts.PrintTask != "task" {
+		t.Fatalf("--no-continue should combine with -p: %+v err=%v", opts, err)
+	}
+}
+
+func TestPrintSession(t *testing.T) {
+	var buf bytes.Buffer
+	PrintSession(&buf, "/home/u/.nowt/sessions/20261216-101500-abcd")
+	want := "Session: 20261216-101500-abcd (/home/u/.nowt/sessions/20261216-101500-abcd)\n"
+	if buf.String() != want {
+		t.Fatalf("PrintSession = %q, want %q", buf.String(), want)
+	}
+	buf.Reset()
+	PrintSession(&buf, "  ")
+	if buf.Len() != 0 {
+		t.Fatalf("PrintSession with an empty dir should print nothing, got %q", buf.String())
 	}
 }

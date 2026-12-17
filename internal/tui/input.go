@@ -9,9 +9,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
-	"freehand/internal/platform"
+	"nowt/internal/platform"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/rivo/uniseg"
 )
@@ -20,6 +21,11 @@ const (
 	PasteCollapseLines = 5
 	PasteCollapseChars = 400
 	HistoryCap         = 200
+	// PasteBurstWindow is how close two key messages must be to count as one paste. Only
+	// Windows needs it: Bubble Tea reads that console as individual key records, so a pasted
+	// newline arrives as a plain Enter. Unices get one bracketed-paste KeyMsg with Paste set.
+	// It sits below the fastest keyboard auto-repeat (~33ms) so a held Enter is not a paste.
+	PasteBurstWindow = 30 * time.Millisecond
 )
 
 var tokenPattern = regexp.MustCompile(`\[(Pasted text|Image) #(\d+)\]`)
@@ -85,7 +91,7 @@ func LoadFileIndex(cwd string) *FileIndex {
 	return idx
 }
 
-// Match scores workspace paths across 5 tiers matching Freehand's @-completion:
+// Match scores workspace paths across 5 tiers matching Nowt's @-completion:
 // 1. exact basename prefix, 2. path prefix, 3. basename contains,
 // 4. path contains, 5. ordered subsequence match.
 func (fi *FileIndex) Match(query string, limit int) []CompletionItem {
@@ -161,7 +167,7 @@ func subseqMatch(hay, needle string) bool {
 	return false
 }
 
-// ProjectHistory persists recent non-secret input lines per workspace under FreehandHome.
+// ProjectHistory persists recent non-secret input lines per workspace under NowtHome.
 type ProjectHistory struct {
 	Path    string
 	Entries []string
@@ -181,7 +187,7 @@ func LoadProjectHistory(cwd string) *ProjectHistory {
 			key = key[len(key)-80:]
 		}
 	}
-	p := filepath.Join(platform.FreehandHome(), "history", key+".json")
+	p := filepath.Join(platform.NowtHome(), "history", key+".json")
 	h := &ProjectHistory{Path: p}
 	if raw, err := os.ReadFile(p); err == nil {
 		var list []string
@@ -301,12 +307,17 @@ func (m *InputModel) Clear() {
 }
 
 func (m *InputModel) IsShellInput() bool {
-	s := strings.TrimLeftFunc(m.Value(), unicode.IsSpace)
-	return strings.HasPrefix(s, "!")
+	for _, r := range m.Runes {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		return r == '!'
+	}
+	return false
 }
 
 // InsertText inserts typed or pasted text, collapsing large multi-line/long pastes
-// into atomic [Pasted text #N] tokens matching Freehand behavior.
+// into atomic [Pasted text #N] tokens matching Nowt behavior.
 func (m *InputModel) InsertText(s string, fromPaste bool) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
@@ -357,6 +368,9 @@ func (m *InputModel) insertRunes(ins []rune) {
 }
 
 func (m *InputModel) tokenBounds() [][2]int {
+	if len(m.Tokens) == 0 {
+		return nil
+	}
 	s := string(m.Runes)
 	locs := tokenPattern.FindAllStringIndex(s, -1)
 	if len(locs) == 0 {
@@ -550,6 +564,20 @@ func (m *InputModel) Expand() (string, []PlaceholderToken) {
 	return strings.TrimSpace(out), imgs
 }
 
+// NeedsSlashCompletions reports whether the cursor is in a leading /command token.
+func (m *InputModel) NeedsSlashCompletions() bool {
+	if m.HistSearchActive || m.Pos <= 0 || m.Runes[0] != '/' {
+		return false
+	}
+	for i := 1; i < m.Pos; i++ {
+		switch m.Runes[i] {
+		case ' ', '\t', '\n':
+			return false
+		}
+	}
+	return true
+}
+
 // RefreshCompletions updates @-file or /-command completion popup for the current cursor.
 func (m *InputModel) RefreshCompletions(files *FileIndex, slash []CompletionItem) {
 	if m.HistSearchActive {
@@ -557,10 +585,9 @@ func (m *InputModel) RefreshCompletions(files *FileIndex, slash []CompletionItem
 		m.CompKind = ""
 		return
 	}
-	before := string(m.Runes[:m.Pos])
 	// Check leading slash command (no newline/space yet).
-	if strings.HasPrefix(before, "/") && !strings.ContainsAny(before, " \t\n") {
-		q := strings.ToLower(strings.TrimPrefix(before, "/"))
+	if m.NeedsSlashCompletions() {
+		q := strings.ToLower(string(m.Runes[1:m.Pos]))
 		var hits []CompletionItem
 		for _, c := range slash {
 			name := strings.TrimPrefix(strings.ToLower(c.Label), "/")
@@ -669,6 +696,8 @@ func (m *InputModel) RenderLines(width int, p Palette, placeholder string, focus
 
 	rule := StyleFG(ruleCol).Render(strings.Repeat("─", width))
 	cursorStyle := lipgloss.NewStyle().Reverse(true)
+	textStyle := StyleFG(p.Text)
+	tokStyle := StyleFGBold(p.Code)
 
 	var body []string
 	if m.HistSearchActive {
@@ -676,7 +705,7 @@ func (m *InputModel) RenderLines(width int, p Palette, placeholder string, focus
 		if m.HistSearchIdx >= 0 && m.HistSearchIdx < len(m.HistSearchHits) {
 			hit = m.HistSearchHits[m.HistSearchIdx]
 		}
-		line := StyleFGBold(p.Accent).Render("(reverse-i-search) `"+m.HistSearchQuery+"`: ") + StyleFG(p.Text).Render(hit)
+		line := StyleFGBold(p.Accent).Render("(reverse-i-search) `"+m.HistSearchQuery+"`: ") + textStyle.Render(hit)
 		body = append(body, " "+line)
 	} else if len(m.Runes) == 0 {
 		lead := StyleFGBold(promptCol).Render(promptGlyph)
@@ -700,7 +729,7 @@ func (m *InputModel) RenderLines(width int, p Palette, placeholder string, focus
 				prefix = " " + StyleFGBold(promptCol).Render(promptGlyph)
 			}
 			lineRunes := []rune(raw)
-			wrapped := wrapComposerLine(lineRunes, runeOffset, m.Pos, contentW, focused, p, m.Tokens, cursorStyle)
+			wrapped := wrapComposerLine(lineRunes, runeOffset, m.Pos, contentW, focused, textStyle, tokStyle, m.Tokens, cursorStyle)
 			for wi, wl := range wrapped {
 				if wi == 0 {
 					body = append(body, prefix+wl)
@@ -748,49 +777,86 @@ func (m *InputModel) RenderLines(width int, p Palette, placeholder string, focus
 	return out
 }
 
-func wrapComposerLine(runes []rune, lineStartPos, cursorPos, contentW int, focused bool, p Palette, tokens map[string]PlaceholderToken, cursorStyle lipgloss.Style) []string {
+func wrapComposerLine(runes []rune, lineStartPos, cursorPos, contentW int, focused bool, textStyle, tokStyle lipgloss.Style, tokens map[string]PlaceholderToken, cursorStyle lipgloss.Style) []string {
 	if len(runes) == 0 {
 		if focused && cursorPos == lineStartPos {
 			return []string{cursorStyle.Render(" ")}
 		}
 		return []string{""}
 	}
-	tokenMask := make([]bool, len(runes))
-	lineStr := string(runes)
-	for _, loc := range tokenPattern.FindAllStringIndex(lineStr, -1) {
-		tok := lineStr[loc[0]:loc[1]]
-		if _, ok := tokens[tok]; !ok {
-			continue
-		}
-		rStart := len([]rune(lineStr[:loc[0]]))
-		rEnd := len([]rune(lineStr[:loc[1]]))
-		for ri := rStart; ri < rEnd && ri < len(tokenMask); ri++ {
-			tokenMask[ri] = true
+	var tokenMask []bool
+	if len(tokens) > 0 {
+		lineStr := string(runes)
+		if locs := tokenPattern.FindAllStringIndex(lineStr, -1); len(locs) > 0 {
+			tokenMask = make([]bool, len(runes))
+			for _, loc := range locs {
+				tok := lineStr[loc[0]:loc[1]]
+				if _, ok := tokens[tok]; !ok {
+					continue
+				}
+				rStart := len([]rune(lineStr[:loc[0]]))
+				rEnd := len([]rune(lineStr[:loc[1]]))
+				for ri := rStart; ri < rEnd && ri < len(tokenMask); ri++ {
+					tokenMask[ri] = true
+				}
+			}
 		}
 	}
 
+	const (
+		runNone = iota
+		runText
+		runToken
+	)
+
 	var rows []string
 	var cur strings.Builder
+	var runBuf strings.Builder
+	runKind := runNone
+	flushRun := func() {
+		if runBuf.Len() == 0 {
+			runKind = runNone
+			return
+		}
+		if runKind == runToken {
+			cur.WriteString(tokStyle.Render(runBuf.String()))
+		} else {
+			cur.WriteString(textStyle.Render(runBuf.String()))
+		}
+		runBuf.Reset()
+		runKind = runNone
+	}
+
 	curW := 0
 	for i, r := range runes {
-		s := string(r)
-		w := uniseg.StringWidth(s)
+		w := 1
+		if r < 0x20 || r > 0x7e {
+			w = uniseg.StringWidth(string(r))
+		}
 		if curW+w > contentW && curW > 0 {
+			flushRun()
 			rows = append(rows, cur.String())
 			cur.Reset()
 			curW = 0
 		}
 		isCur := focused && (lineStartPos+i == cursorPos)
-		switch {
-		case isCur:
-			cur.WriteString(cursorStyle.Render(s))
-		case tokenMask[i]:
-			cur.WriteString(StyleFGBold(p.Code).Render(s))
-		default:
-			cur.WriteString(StyleFG(p.Text).Render(s))
+		if isCur {
+			flushRun()
+			cur.WriteString(cursorStyle.Render(string(r)))
+		} else {
+			wantKind := runText
+			if tokenMask != nil && tokenMask[i] {
+				wantKind = runToken
+			}
+			if runKind != runNone && runKind != wantKind {
+				flushRun()
+			}
+			runKind = wantKind
+			runBuf.WriteRune(r)
 		}
 		curW += w
 	}
+	flushRun()
 	if focused && cursorPos == lineStartPos+len(runes) {
 		cur.WriteString(cursorStyle.Render(" "))
 	}

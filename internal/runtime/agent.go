@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	"freehand/internal/assets"
-	"freehand/internal/auth"
-	"freehand/internal/models"
-	"freehand/internal/platform"
+	"nowt/internal/assets"
+	"nowt/internal/auth"
+	"nowt/internal/models"
+	"nowt/internal/platform"
 )
 
 var ErrCancelled = errors.New("cancelled")
@@ -38,7 +38,7 @@ type PendingMessage struct {
 	Images []map[string]any
 }
 
-// Agent runs the FreeHand core loop inside a session directory.
+// Agent runs the Nowt core loop inside a session directory.
 type Agent struct {
 	Root      string
 	LogDir    string
@@ -107,7 +107,7 @@ func NewAgent(root string) *Agent {
 		Store:       auth.NewStore(""),
 		Registry:    auth.DefaultRegistry(),
 		User:        uName,
-		UserAgent:   "freehand/" + Version,
+		UserAgent:   "nowt/" + Version,
 		LogToStderr: true,
 	}
 }
@@ -1006,7 +1006,7 @@ func (a *Agent) runShellTool(ctx context.Context, args map[string]any, k int) (s
 
 	envMap := EnvironMap()
 	envList := FilterEnv(envMap, a.Cfg["shell_environment_policy"])
-	envList = append(envList, "FREEHAND_SESSION="+a.Root)
+	envList = append(envList, "NOWT_SESSION="+a.Root)
 
 	argv := a.Shell.CommandArgs(cmdText)
 	cmdCtx, cmdCancel := context.WithTimeout(ctx, time.Duration(timeoutS)*time.Second)

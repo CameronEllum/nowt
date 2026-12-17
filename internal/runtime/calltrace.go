@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"freehand/internal/platform"
+	"nowt/internal/platform"
 )
 
 const traceHole = "<items>"
@@ -24,7 +24,7 @@ func TraceDir(sessionRoot string) string {
 	}
 	parent := filepath.Dir(abs)
 	if filepath.Base(parent) == "sessions" {
-		return filepath.Join(platform.FreehandHome(), "trace", filepath.Base(abs))
+		return filepath.Join(platform.NowtHome(), "trace", filepath.Base(abs))
 	}
 	return filepath.Join(parent, "."+filepath.Base(abs)+".trace")
 }

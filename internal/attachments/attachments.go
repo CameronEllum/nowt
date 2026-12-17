@@ -9,7 +9,7 @@ import (
 	"image/png"
 	"strings"
 
-	fhruntime "freehand/internal/runtime"
+	fhruntime "nowt/internal/runtime"
 	"golang.org/x/image/draw"
 	"golang.org/x/image/webp"
 )

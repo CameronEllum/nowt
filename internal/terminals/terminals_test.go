@@ -27,7 +27,7 @@ func TestTerminalLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		nl = "\r\n"
 	}
-	if err := term.Write("echo FREEHAND_TERM_OK" + nl); err != nil {
+	if err := term.Write("echo NOWT_TERM_OK" + nl); err != nil {
 		t.Fatalf("Write failed: %v", err)
 	}
 
@@ -42,14 +42,14 @@ func TestTerminalLifecycle(t *testing.T) {
 		if cur, ok := snap["cursor"].(int); ok {
 			cursor = cur
 		}
-		if strings.Contains(collected.String(), "FREEHAND_TERM_OK") {
+		if strings.Contains(collected.String(), "NOWT_TERM_OK") {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	if !strings.Contains(collected.String(), "FREEHAND_TERM_OK") {
-		t.Fatalf("expected output to contain FREEHAND_TERM_OK, got %q", collected.String())
+	if !strings.Contains(collected.String(), "NOWT_TERM_OK") {
+		t.Fatalf("expected output to contain NOWT_TERM_OK, got %q", collected.String())
 	}
 
 	term.Close()

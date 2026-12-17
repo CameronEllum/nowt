@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/platform"
+	"nowt/internal/platform"
 )
 
 // DetectGraphicsProtocol inspects terminal environment variables to choose
@@ -258,7 +258,7 @@ func RenderMathPNG(expr string, dark bool, customCmd string) ([]byte, int, int, 
 	if kind == "" {
 		return nil, 0, 0, errors.New("no local math image renderer installed (typst or pdflatex+magick/pdftoppm)")
 	}
-	cacheDir := filepath.Join(platform.FreehandHome(), "cache", "math")
+	cacheDir := filepath.Join(platform.NowtHome(), "cache", "math")
 	_ = os.MkdirAll(cacheDir, 0o700)
 	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%v|%s|%s", expr, dark, kind, customCmd)))
 	cachePath := filepath.Join(cacheDir, hex.EncodeToString(h[:16])+".png")
@@ -301,7 +301,7 @@ func runCustomMathRenderer(ctx context.Context, customCmd, expr string, dark boo
 	if !dark {
 		theme = "light"
 	}
-	cmd.Env = append(os.Environ(), "FREEHAND_MATH_THEME="+theme)
+	cmd.Env = append(os.Environ(), "NOWT_MATH_THEME="+theme)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
@@ -310,7 +310,7 @@ func runCustomMathRenderer(ctx context.Context, customCmd, expr string, dark boo
 }
 
 func runTypstMathRenderer(ctx context.Context, expr string, dark bool) ([]byte, error) {
-	tmpDir, err := os.MkdirTemp("", "freehand-math-typst-*")
+	tmpDir, err := os.MkdirTemp("", "nowt-math-typst-*")
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +334,7 @@ func runTypstMathRenderer(ctx context.Context, expr string, dark bool) ([]byte, 
 }
 
 func runLaTeXMathRenderer(ctx context.Context, kind, expr string, dark bool) ([]byte, error) {
-	tmpDir, err := os.MkdirTemp("", "freehand-math-tex-*")
+	tmpDir, err := os.MkdirTemp("", "nowt-math-tex-*")
 	if err != nil {
 		return nil, err
 	}

@@ -197,7 +197,7 @@ func startCallbackServer(state string, port int, callbackPath string) (*callback
 	mux.HandleFunc(callbackPath, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if q.Get("state") != cs.state {
-			writeHTML(w, http.StatusBadRequest, "This sign-in link does not match the pending Freehand sign-in.")
+			writeHTML(w, http.StatusBadRequest, "This sign-in link does not match the pending Nowt sign-in.")
 			return
 		}
 		res := map[string]string{}
@@ -239,7 +239,7 @@ func (c *callbackServer) Close() {
 }
 
 func writeHTML(w http.ResponseWriter, status int, msg string) {
-	body := fmt.Sprintf("<!doctype html><meta charset=utf-8><title>Freehand</title><body style='font-family:system-ui;padding:3em'><p>%s</p></body>", msg)
+	body := fmt.Sprintf("<!doctype html><meta charset=utf-8><title>Nowt</title><body style='font-family:system-ui;padding:3em'><p>%s</p></body>", msg)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, body)

@@ -4,7 +4,7 @@
 // bootstrap) get a short-lived path-scoped ticket, never the session token.
 (() => {
   "use strict";
-  const KEY = "freehandAuthToken";
+  const KEY = "nowtAuthToken";
   const params = new URLSearchParams(location.search);
   const given = params.get("token");
   const stored = () => {
@@ -18,7 +18,7 @@
     history.replaceState(null, "", location.pathname + (query ? `?${query}` : "") + location.hash);
   }
   const token = given || stored();
-  window.freehandAuthHeaders = () => ({ Authorization: `Bearer ${token}` });
+  window.nowtAuthHeaders = () => ({ Authorization: `Bearer ${token}` });
   // state.js needs the saved UI state before app.js reads it. One blocking local ticket request keeps that order
   // and avoids putting the session token in the script URL.
   if (token) {

@@ -21,8 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"freehand/internal/platform"
-	fhruntime "freehand/internal/runtime"
+	"nowt/internal/platform"
+	fhruntime "nowt/internal/runtime"
 	"os/exec"
 )
 
@@ -220,7 +220,7 @@ func openStdioClient(ctx context.Context, name string, spec map[string]any, time
 	if _, err := c.rpc(initCtx, "initialize", map[string]any{
 		"protocolVersion": ProtocolVersion,
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "freehand", "version": fhruntime.Version},
+		"clientInfo":      map[string]any{"name": "nowt", "version": fhruntime.Version},
 	}); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -414,7 +414,7 @@ func openHTTPClient(ctx context.Context, name string, spec map[string]any, timeo
 	if _, err := c.rpc(ctx, "initialize", map[string]any{
 		"protocolVersion": ProtocolVersion,
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "freehand", "version": fhruntime.Version},
+		"clientInfo":      map[string]any{"name": "nowt", "version": fhruntime.Version},
 	}); err != nil {
 		return nil, err
 	}
@@ -592,7 +592,7 @@ func ResultText(res map[string]any) string {
 							ext = sub
 						}
 					}
-					if f, err := os.CreateTemp("", "freehand-mcp-*."+ext); err == nil {
+					if f, err := os.CreateTemp("", "nowt-mcp-*."+ext); err == nil {
 						_, _ = f.Write(data)
 						_ = f.Close()
 						parts = append(parts, fmt.Sprintf("[%s saved to %s]", typ, f.Name()))
@@ -657,7 +657,7 @@ func SocketPath(name string, spec map[string]any) string {
 		short = short[:24]
 	}
 	sig := SpecSignature(spec)
-	dir := filepath.Join(platform.FreehandHome(), "mcp")
+	dir := filepath.Join(platform.NowtHome(), "mcp")
 	p := filepath.Join(dir, fmt.Sprintf("%s-%s.sock", short, sig))
 	if len(p) > 96 {
 		p = filepath.Join(os.TempDir(), fmt.Sprintf("fh-mcp-%d-%s.sock", os.Getuid(), sig))

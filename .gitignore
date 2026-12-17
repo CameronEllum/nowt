@@ -1,7 +1,8 @@
 # Binaries
-/freehand
-/freehand.exe
-/freehand-linux-amd64
+/nowt
+/nowt.exe
+/nowt-linux-amd64
+/nowt.exe~
 *.exe
 *.test
 *.out

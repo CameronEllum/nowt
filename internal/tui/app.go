@@ -7,23 +7,25 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
-	"freehand/internal/attachments"
-	"freehand/internal/cli"
-	"freehand/internal/export"
-	"freehand/internal/models"
-	"freehand/internal/platform"
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/session"
-	"freehand/internal/snapshots"
+	"nowt/internal/attachments"
+	"nowt/internal/cli"
+	"nowt/internal/export"
+	"nowt/internal/models"
+	"nowt/internal/platform"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
+	"nowt/internal/snapshots"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/lipgloss"
 	xansi "github.com/charmbracelet/x/ansi"
 )
@@ -113,6 +115,7 @@ type Model struct {
 	SearchQuery  string
 	PendingCtrlC time.Time
 	PendingEsc   time.Time
+	lastKeyAt    time.Time
 	TurnRetryID  int
 
 	DragActive     bool
@@ -124,9 +127,13 @@ type Model struct {
 	CopyToast      string
 	CopyToastUntil time.Time
 
-	program  *tea.Program
-	quitting bool
-	draftTmp string
+	program         *tea.Program
+	quitting        bool
+	draftTmp        string
+	slashComps      []CompletionItem
+	slashCompsValid bool
+	cachedCtxModel  string
+	cachedCtxWin    int
 }
 
 func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
@@ -281,6 +288,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case catalogRefreshDoneMsg:
+		m.cachedCtxModel = ""
 		if m.Modal != nil && m.Modal.Kind == ModalWait {
 			m.Modal = nil
 		}
@@ -339,6 +347,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case turnDoneMsg:
 		m.Busy = false
 		m.Activity = ""
+		m.slashCompsValid = false
 		flushed := strings.TrimSpace(m.StreamReply.String())
 		m.StreamReply.Reset()
 		ok := msg.Status == "replied" || msg.Status == "done"
@@ -374,7 +383,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		return m.handleMouse(msg)
 
-	case tea.KeyMsg:
+	case tea.PasteMsg:
+		return m.handlePaste(msg.Content)
+
+	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	}
 	return m, nil
@@ -526,16 +538,18 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	docLen := m.Doc.LineCount()
 	scroll := m.effectiveScroll(vpH, docLen)
 
-	switch msg.Button {
-	case tea.MouseButtonWheelUp:
-		m.scrollBy(-3)
-		return m, nil
-	case tea.MouseButtonWheelDown:
-		m.scrollBy(3)
+	ev := msg.Mouse()
+	if wheel, ok := msg.(tea.MouseWheelMsg); ok {
+		switch wheel.Button {
+		case tea.MouseWheelUp:
+			m.scrollBy(-3)
+		case tea.MouseWheelDown:
+			m.scrollBy(3)
+		}
 		return m, nil
 	}
 
-	docLine := scroll + msg.Y
+	docLine := scroll + ev.Y
 	if docLine < 0 {
 		docLine = 0
 	}
@@ -543,26 +557,26 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		docLine = docLen - 1
 	}
 
-	switch msg.Action {
-	case tea.MouseActionPress:
-		if msg.Button == tea.MouseButtonLeft && msg.Y < vpH {
+	switch msg.(type) {
+	case tea.MouseClickMsg:
+		if ev.Button == tea.MouseLeft && ev.Y < vpH {
 			m.DragActive = true
 			m.HasSelection = true
 			m.DragStartY = docLine
-			m.DragStartX = msg.X
+			m.DragStartX = ev.X
 			m.DragEndY = docLine
-			m.DragEndX = msg.X
+			m.DragEndX = ev.X
 		}
-	case tea.MouseActionMotion:
+	case tea.MouseMotionMsg:
 		if m.DragActive {
 			m.DragEndY = docLine
-			m.DragEndX = msg.X
+			m.DragEndX = ev.X
 		}
-	case tea.MouseActionRelease:
+	case tea.MouseReleaseMsg:
 		if m.DragActive {
 			m.DragActive = false
 			m.DragEndY = docLine
-			m.DragEndX = msg.X
+			m.DragEndX = ev.X
 			if m.DragStartY == m.DragEndY && m.DragStartX == m.DragEndX {
 				m.HasSelection = false
 				return m, nil
@@ -581,8 +595,73 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *Model) handlePaste(content string) (tea.Model, tea.Cmd) {
+	if content == "" {
+		return m, nil
+	}
+	norm := strings.ReplaceAll(strings.ReplaceAll(content, "\r\n", "\n"), "\r", "\n")
+	singleLine := strings.ReplaceAll(strings.TrimRight(norm, "\n"), "\n", " ")
+
+	if m.Modal != nil {
+		mod := m.Modal
+		switch mod.Kind {
+		case ModalSecret:
+			mod.Input += strings.ReplaceAll(norm, "\n", "")
+		case ModalAsk:
+			mod.Input += singleLine
+		case ModalSelect:
+			if mod.CustomMode {
+				mod.Input += singleLine
+			} else if mod.Filterable {
+				mod.Filter += singleLine
+				mod.ApplyFilter()
+			}
+		}
+		return m, nil
+	}
+
+	if m.SearchMode {
+		m.SearchQuery += singleLine
+		hits := m.Doc.SetSearch(m.SearchQuery)
+		if len(hits) > 0 {
+			m.scrollToLine(hits[0])
+		}
+		return m, nil
+	}
+
+	if m.Input.HistSearchActive {
+		m.Input.HistSearchQuery += singleLine
+		m.Input.UpdateHistorySearch()
+		return m, nil
+	}
+
+	if m.Input.ViEnabled && m.Input.ViMode == "normal" {
+		return m, nil
+	}
+
+	m.Input.InsertText(content, true)
+	m.refreshInputCompletions()
+	return m, nil
+}
+
+func (m *Model) refreshInputCompletions() {
+	var slash []CompletionItem
+	if m.Input.NeedsSlashCompletions() {
+		if !m.slashCompsValid {
+			m.slashComps = AllSlashCompletions(m.CWD, m.Agent.Cfg["project_instructions"] != false)
+			m.slashCompsValid = true
+		}
+		slash = m.slashComps
+	}
+	m.Input.RefreshCompletions(m.Files, slash)
+}
+
+func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	// On Windows a paste is a burst of plain key events with no Paste flag, so an Enter
+	// arriving mid-burst is a line break from the paste, not a submit.
+	rapid := runtime.GOOS == "windows" && !m.lastKeyAt.IsZero() && time.Since(m.lastKeyAt) < PasteBurstWindow
+	m.lastKeyAt = time.Now()
 
 	// Modal intercepts all keystrokes when open.
 	if m.Modal != nil {
@@ -614,8 +693,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 		default:
-			if len(msg.Runes) > 0 {
-				m.SearchQuery += string(msg.Runes)
+			if len(msg.Text) > 0 {
+				m.SearchQuery += msg.Text
 				hits := m.Doc.SetSearch(m.SearchQuery)
 				if len(hits) > 0 {
 					m.scrollToLine(hits[0])
@@ -646,8 +725,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.Input.UpdateHistorySearch()
 			}
 		default:
-			if len(msg.Runes) > 0 {
-				m.Input.HistSearchQuery += string(msg.Runes)
+			if len(msg.Text) > 0 {
+				m.Input.HistSearchQuery += msg.Text
 				m.Input.UpdateHistorySearch()
 			}
 		}
@@ -713,12 +792,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "ctrl+o":
-		exp := m.Doc.ToggleExpandAll()
-		state := "folded"
-		if exp {
-			state = "expanded"
-		}
-		m.Doc.AppendNotice("Command outputs "+state+".", true)
+		m.Doc.ToggleExpandAll()
 		m.followBottom()
 		return m, nil
 
@@ -753,7 +827,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "ctrl+g":
-		tmp, err := os.CreateTemp("", "freehand-draft-*.md")
+		tmp, err := os.CreateTemp("", "nowt-draft-*.md")
 		if err != nil {
 			return m, nil
 		}
@@ -871,6 +945,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch key {
 	case "enter":
+		// An Enter inside a pasted block is a line break, not a submit.
+		if rapid {
+			m.Input.InsertText("\n", false)
+			break
+		}
 		if len(m.Input.Completions) > 0 && strings.HasPrefix(m.Input.Value(), "/") && !strings.Contains(m.Input.Value(), " ") {
 			m.Input.AcceptCompletion()
 		}
@@ -912,16 +991,16 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	default:
-		if len(msg.Runes) > 0 {
-			m.Input.InsertText(string(msg.Runes), msg.Paste)
+		if len(msg.Text) > 0 {
+			m.Input.InsertText(msg.Text, false)
 		}
 	}
 
-	m.Input.RefreshCompletions(m.Files, AllSlashCompletions(m.CWD, m.Agent.Cfg["project_instructions"] != false))
+	m.refreshInputCompletions()
 	return m, nil
 }
 
-func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m *Model) handleModalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	mod := m.Modal
 
@@ -983,8 +1062,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				mod.Input = string(r[:len(r)-1])
 			}
 		default:
-			if len(msg.Runes) > 0 {
-				mod.Input += string(msg.Runes)
+			if len(msg.Text) > 0 {
+				mod.Input += msg.Text
 			}
 		}
 		return m, nil
@@ -1006,8 +1085,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					mod.Input = string(r[:len(r)-1])
 				}
 			default:
-				if len(msg.Runes) > 0 {
-					mod.Input += string(msg.Runes)
+				if len(msg.Text) > 0 {
+					mod.Input += msg.Text
 				}
 			}
 			return m, nil
@@ -1059,8 +1138,8 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 		default:
-			if mod.Filterable && len(msg.Runes) > 0 {
-				mod.Filter += string(msg.Runes)
+			if mod.Filterable && len(msg.Text) > 0 {
+				mod.Filter += msg.Text
 				mod.ApplyFilter()
 			}
 		}
@@ -1095,9 +1174,10 @@ func (m *Model) handleSubmit() (tea.Model, tea.Cmd) {
 		return m, m.runUserShell(cmdText, share)
 	}
 
-	// Slash command
-	if strings.HasPrefix(text, "/") {
-		return m, m.handleSlashCommand(text)
+	// Slash command (leading whitespace is ignored, as for the shell escape above, so a
+	// stray space or newline in front of /quit still runs the command instead of prompting).
+	if trimmed := strings.TrimLeftFunc(text, unicode.IsSpace); strings.HasPrefix(trimmed, "/") {
+		return m, m.handleSlashCommand(trimmed)
 	}
 
 	return m, m.submitMessage(text, imgs)
@@ -1193,62 +1273,75 @@ func (m *Model) submitMessage(text string, imgs []PlaceholderToken) tea.Cmd {
 	})
 }
 
-func (m *Model) View() string {
-	if m.quitting {
-		return ""
-	}
-	if m.Modal != nil {
-		return m.Modal.Render(m.Width, m.Height, m.Palette)
-	}
+func (m *Model) View() tea.View {
+	var content string
+	if !m.quitting {
+		if m.Modal != nil {
+			content = m.Modal.Render(m.Width, m.Height, m.Palette)
+		} else {
+			p := m.Palette
+			compLines, activityLines, footerLine, vpH := m.layoutChrome()
 
-	p := m.Palette
-	compLines, activityLines, footerLine, vpH := m.layoutChrome()
-
-	docLines := append([]string(nil), m.Doc.Lines()...)
-	if streamTxt := strings.TrimSpace(m.StreamReply.String()); streamTxt != "" {
-		for _, wl := range WrapText(streamTxt, maxInt(16, m.Width-4)) {
-			docLines = append(docLines, "  "+StyleFG(p.Text).Render(wl))
-		}
-	}
-	scroll := m.effectiveScroll(vpH, len(docLines))
-
-	matchSet := m.Doc.MatchSet()
-	viewLines := make([]string, vpH)
-	for i := 0; i < vpH; i++ {
-		idx := scroll + i
-		if idx < len(docLines) {
-			ln := docLines[idx]
-			if m.HasSelection && idx < m.Doc.LineCount() {
-				if hl, ok := highlightSelectionLine(m.Doc.PlainLine(idx), idx, m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX, p); ok {
-					ln = hl
+			docLines := m.Doc.Lines()
+			if streamTxt := strings.TrimSpace(m.StreamReply.String()); streamTxt != "" {
+				docLines = append([]string(nil), docLines...)
+				for _, wl := range WrapText(streamTxt, maxInt(16, m.Width-4)) {
+					docLines = append(docLines, "  "+StyleFG(p.Text).Render(wl))
 				}
 			}
-			if m.SearchMode && matchSet[idx] {
-				ln = StyleFGBold(p.Warn).Render("▸") + " " + ln
+			scroll := m.effectiveScroll(vpH, len(docLines))
+
+			var matchSet map[int]bool
+			if m.SearchMode {
+				matchSet = m.Doc.MatchSet()
 			}
-			viewLines[i] = ln
-		} else {
-			viewLines[i] = ""
+			viewLines := make([]string, vpH)
+			for i := 0; i < vpH; i++ {
+				idx := scroll + i
+				if idx < len(docLines) {
+					ln := docLines[idx]
+					if m.HasSelection && idx < m.Doc.LineCount() {
+						if hl, ok := highlightSelectionLine(m.Doc.PlainLine(idx), idx, m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX, p); ok {
+							ln = hl
+						}
+					}
+					if matchSet != nil && matchSet[idx] {
+						ln = StyleFGBold(p.Warn).Render("▸") + " " + ln
+					}
+					viewLines[i] = ln
+				} else {
+					viewLines[i] = ""
+				}
+			}
+
+			all := make([]string, 0, vpH+len(activityLines)+len(compLines)+1)
+			all = append(all, viewLines...)
+			all = append(all, activityLines...)
+			all = append(all, compLines...)
+			all = append(all, footerLine)
+			for i, ln := range all {
+				if IsGraphicsLine(ln) {
+					all[i] = ln
+					continue
+				}
+				ln = strings.ReplaceAll(ln, "\n", " ")
+				if m.Width > 0 {
+					ln = xansi.Truncate(ln, m.Width, "")
+				}
+				all[i] = ln
+			}
+			content = strings.Join(all, "\n")
 		}
 	}
 
-	var all []string
-	all = append(all, viewLines...)
-	all = append(all, activityLines...)
-	all = append(all, compLines...)
-	all = append(all, footerLine)
-	for i, ln := range all {
-		if IsGraphicsLine(ln) {
-			all[i] = ln
-			continue
-		}
-		ln = strings.ReplaceAll(ln, "\n", " ")
-		if m.Width > 0 {
-			ln = xansi.Truncate(ln, m.Width, "")
-		}
-		all[i] = ln
+	v := tea.NewView(content)
+	v.AltScreen = true
+	if m.MouseEnabled {
+		v.MouseMode = tea.MouseModeCellMotion
+	} else {
+		v.MouseMode = tea.MouseModeNone
 	}
-	return strings.Join(all, "\n")
+	return v
 }
 
 func (m *Model) renderActivity() []string {
@@ -1302,7 +1395,7 @@ func (m *Model) renderFooter() string {
 	}
 
 	used := jsonFloat(m.Agent.Meta["last_input_tokens"])
-	win := float64(contextWindowFor(m.Agent.Cfg, model))
+	win := float64(m.contextWindowFor(model))
 	level := 0.0
 	if win > 0 {
 		level = used / win
@@ -1450,6 +1543,20 @@ func (m *Model) clampScroll() {
 	}
 }
 
+func (m *Model) contextWindowFor(model string) int {
+	if def := fhruntime.CfgInt(m.Agent.Cfg, "context_window", 0); def > 0 {
+		return def
+	}
+	if model != m.cachedCtxModel {
+		m.cachedCtxModel = model
+		m.cachedCtxWin = models.Lookup(model).ContextWindow
+	}
+	if m.cachedCtxWin > 0 {
+		return m.cachedCtxWin
+	}
+	return 200000
+}
+
 func contextWindowFor(cfg map[string]any, model string) int {
 	if def := fhruntime.CfgInt(cfg, "context_window", 0); def > 0 {
 		return def
@@ -1517,7 +1624,7 @@ func RunInteractive(opts cli.RunOptions) int {
 		}
 	} else if opts.Continue {
 		sessDir = session.LatestForCWD(cwd, false)
-		if sessDir == "" {
+		if sessDir == "" && opts.ContinueExplicit {
 			fmt.Fprintln(os.Stderr, "No recent session found in this folder.")
 			return 1
 		}
@@ -1567,13 +1674,7 @@ func RunInteractive(opts cli.RunOptions) int {
 	defer ag.Cancel()
 
 	m := NewModel(sessDir, cwd, ag)
-	var progOpts []tea.ProgramOption
-	progOpts = append(progOpts, tea.WithAltScreen())
-	if m.MouseEnabled {
-		progOpts = append(progOpts, tea.WithMouseCellMotion())
-	}
-
-	p := tea.NewProgram(m, progOpts...)
+	p := tea.NewProgram(m)
 	m.program = p
 	ag.Observer = m.agentObserver()
 
@@ -1584,6 +1685,17 @@ func RunInteractive(opts cli.RunOptions) int {
 		}()
 	}
 
+	// A signal from outside the terminal (kill, service stop) unwinds through p.Quit so the
+	// session is still reported below.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt)
+	go func() {
+		for range sigCh {
+			p.Quit()
+		}
+	}()
+	defer signal.Stop(sigCh)
+
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -1593,5 +1705,7 @@ func RunInteractive(opts cli.RunOptions) int {
 	if sb := strings.TrimSpace(m.Doc.ScrollbackPlain(5000)); sb != "" {
 		fmt.Println(sb)
 	}
+	// The session the user was in (it may have changed via /resume or fork).
+	cli.PrintSession(os.Stderr, m.SessDir)
 	return 0
 }

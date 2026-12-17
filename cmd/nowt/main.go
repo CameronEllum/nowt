@@ -3,9 +3,9 @@ package main
 import (
 	"os"
 
-	"freehand/internal/cli"
-	"freehand/internal/daemon"
-	"freehand/internal/tui"
+	"nowt/internal/cli"
+	"nowt/internal/daemon"
+	"nowt/internal/tui"
 )
 
 func main() {

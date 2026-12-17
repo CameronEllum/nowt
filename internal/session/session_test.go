@@ -5,12 +5,12 @@ import (
 	"path/filepath"
 	"testing"
 
-	"freehand/internal/platform"
+	"nowt/internal/platform"
 )
 
 func TestSessionCreateForkTrustAndContextBlock(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("NOWT_HOME", home)
 	work := t.TempDir()
 
 	if err := SetTrust(work, true); err != nil {
@@ -22,7 +22,7 @@ func TestSessionCreateForkTrustAndContextBlock(t *testing.T) {
 	}
 
 	_ = os.WriteFile(filepath.Join(work, "AGENTS.md"), []byte("Be concise.\n"), 0o644)
-	skDir := filepath.Join(work, ".freehand", "skills", "demo")
+	skDir := filepath.Join(work, ".nowt", "skills", "demo")
 	_ = os.MkdirAll(skDir, 0o755)
 	_ = os.WriteFile(filepath.Join(skDir, "SKILL.md"), []byte("---\nname: demo\ndescription: Demo skill\n---\nSteps.\n"), 0o644)
 

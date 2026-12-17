@@ -29,7 +29,7 @@ const (
 )
 
 // GooglePlugin provides pure-Go Google Cloud ADC (authorized_user, service_account, GCE metadata)
-// plus optional interactive Google OAuth PKCE when FREEHAND_GOOGLE_CLIENT_ID is set.
+// plus optional interactive Google OAuth PKCE when NOWT_GOOGLE_CLIENT_ID is set.
 type GooglePlugin struct {
 	Client *http.Client
 	mu     sync.Mutex
@@ -134,10 +134,10 @@ func (p *GooglePlugin) Token(ctx context.Context, store *Store, forceRefresh boo
 				"client_id":     stored.ClientID,
 				"refresh_token": stored.RefreshToken,
 			}
-			if sec := strings.TrimSpace(os.Getenv("FREEHAND_GOOGLE_CLIENT_SECRET")); sec != "" {
+			if sec := strings.TrimSpace(os.Getenv("NOWT_GOOGLE_CLIENT_SECRET")); sec != "" {
 				fields["client_secret"] = sec
 			}
-			tok, _, body, err := PostForm(ctx, p.Client, googleTokenURL, fields, "freehand")
+			tok, _, body, err := PostForm(ctx, p.Client, googleTokenURL, fields, "nowt")
 			if err == nil && jsonString(tok["access_token"]) != "" {
 				stored.AccessToken = jsonString(tok["access_token"])
 				if rt := jsonString(tok["refresh_token"]); rt != "" {
@@ -210,7 +210,7 @@ func (p *GooglePlugin) refreshAuthorizedUser(ctx context.Context, adc map[string
 		"client_secret": jsonString(adc["client_secret"]),
 		"refresh_token": jsonString(adc["refresh_token"]),
 	}
-	tok, status, body, err := PostForm(ctx, p.Client, tokenURI, fields, "freehand")
+	tok, status, body, err := PostForm(ctx, p.Client, tokenURI, fields, "nowt")
 	if err != nil {
 		code := ParseOAuthErrorCode(body)
 		if status == 400 || status == 401 || TerminalRefreshErrors[code] {
@@ -279,7 +279,7 @@ func (p *GooglePlugin) exchangeServiceAccount(ctx context.Context, sa map[string
 	tok, status, body, err := PostForm(ctx, p.Client, tokenURI, map[string]string{
 		"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
 		"assertion":  assertion,
-	}, "freehand")
+	}, "nowt")
 	if err != nil {
 		return nil, &AuthError{Message: fmt.Sprintf("Google service account token exchange failed (HTTP %d, %s)", status, ParseOAuthErrorCode(body))}
 	}
@@ -330,7 +330,7 @@ func (p *GooglePlugin) fetchMetadataToken(ctx context.Context) (*Credential, err
 }
 
 func (p *GooglePlugin) Login(ctx context.Context, store *Store, opts LoginOptions) (*Credential, bool, error) {
-	clientID := strings.TrimSpace(os.Getenv("FREEHAND_GOOGLE_CLIENT_ID"))
+	clientID := strings.TrimSpace(os.Getenv("NOWT_GOOGLE_CLIENT_ID"))
 	if opts.ExtraArgs != nil && opts.ExtraArgs["client_id"] != "" {
 		clientID = opts.ExtraArgs["client_id"]
 	}
@@ -339,7 +339,7 @@ func (p *GooglePlugin) Login(ctx context.Context, store *Store, opts LoginOption
 			cred, err := p.Token(ctx, store, true)
 			return cred, false, err
 		}
-		return nil, false, &NeedLoginError{Message: GoogleLoginMsg + " Or set FREEHAND_GOOGLE_CLIENT_ID for browser OAuth PKCE."}
+		return nil, false, &NeedLoginError{Message: GoogleLoginMsg + " Or set NOWT_GOOGLE_CLIENT_ID for browser OAuth PKCE."}
 	}
 	manifest := DeclarativeManifest{
 		Name:             "google",
@@ -349,7 +349,7 @@ func (p *GooglePlugin) Login(ctx context.Context, store *Store, opts LoginOption
 		TokenURL:         googleTokenURL,
 		RevocationURL:    "https://oauth2.googleapis.com/revoke",
 		ClientID:         clientID,
-		ClientSecretEnv:  "FREEHAND_GOOGLE_CLIENT_SECRET",
+		ClientSecretEnv:  "NOWT_GOOGLE_CLIENT_SECRET",
 		Scopes:           []string{"openid", "email", GoogleCloudScope},
 		CallbackPath:     "/auth/callback",
 		ExtraAuthorize:   map[string]string{"access_type": "offline", "prompt": "consent"},

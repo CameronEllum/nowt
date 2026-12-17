@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"freehand/internal/auth"
+	"nowt/internal/auth"
 )
 
 var gpt6FamilyRe = regexp.MustCompile(`^gpt-(?:[6-9]|\d{2,})(?:[.\-]|$)`)

@@ -14,9 +14,9 @@ import (
 	"time"
 )
 
-const execPluginPrefix = "freehand-auth-"
+const execPluginPrefix = "nowt-auth-"
 
-// ExecutablePlugin invokes an external executable freehand-auth-<name>[.exe] over stdin/stdout JSON.
+// ExecutablePlugin invokes an external executable nowt-auth-<name>[.exe] over stdin/stdout JSON.
 type ExecutablePlugin struct {
 	info PluginInfo
 	exe  string
@@ -178,7 +178,7 @@ func (p *ExecutablePlugin) Token(ctx context.Context, store *Store, forceRefresh
 		cur = store.ActivePluginCredential(p.info.Name)
 	}
 	if cur == nil {
-		return nil, &NeedLoginError{Message: fmt.Sprintf("not signed in with %s; run `freehand login %s`", p.info.Label, p.info.Name)}
+		return nil, &NeedLoginError{Message: fmt.Sprintf("not signed in with %s; run `nowt login %s`", p.info.Label, p.info.Name)}
 	}
 	now := float64(time.Now().Unix())
 	if !forceRefresh && cur.AccessToken != "" && (cur.ExpiresAt <= 0 || cur.ExpiresAt-RefreshMarginS > now) {

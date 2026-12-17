@@ -12,12 +12,12 @@ import (
 	"strings"
 	"sync"
 
-	"freehand/internal/attachments"
-	"freehand/internal/export"
-	"freehand/internal/hooks"
-	"freehand/internal/mcp"
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/session"
+	"nowt/internal/attachments"
+	"nowt/internal/export"
+	"nowt/internal/hooks"
+	"nowt/internal/mcp"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
 )
 
 const (
@@ -152,7 +152,7 @@ func (s *Server) dispatch(ctx context.Context, req map[string]any) {
 	case "initialize":
 		s.writeResult(id, map[string]any{
 			"protocolVersion": 1,
-			"agentInfo":       map[string]any{"name": "freehand", "version": fhruntime.Version},
+			"agentInfo":       map[string]any{"name": "nowt", "version": fhruntime.Version},
 			"agentCapabilities": map[string]any{
 				"loadSession": true,
 				"promptCapabilities": map[string]any{

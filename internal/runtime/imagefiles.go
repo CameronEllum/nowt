@@ -15,11 +15,11 @@ import (
 	"runtime"
 	"strings"
 
-	"freehand/internal/platform"
+	"nowt/internal/platform"
 )
 
 const (
-	ImageSchemePrefix = "freehand-image:"
+	ImageSchemePrefix = "nowt-image:"
 	ImageBlobDir      = "image-blobs"
 	ImageMaxBytes     = 20_000_000
 )
@@ -181,7 +181,7 @@ func resolveLocalImageRef(rawRef, sessionDir, workdir string, maxBytes int) ([]b
 }
 
 // CaptureImages scans user messages in items for local image paths/file URLs, stores blobs under image-blobs/,
-// and rewrites references to freehand-image:<sha256>. Returns (updatedItems, changed).
+// and rewrites references to nowt-image:<sha256>. Returns (updatedItems, changed).
 func CaptureImages(items []json.RawMessage, sessionDir, workdir string, maxBytes int) ([]json.RawMessage, bool) {
 	blobRoot := filepath.Join(sessionDir, ImageBlobDir)
 	out := make([]json.RawMessage, len(items))
@@ -307,7 +307,7 @@ func capturePart(pm map[string]any, blobRoot, sessionDir, workdir string, maxByt
 	return pm, true
 }
 
-// OutgoingImages expands freehand-image:<sha256> blobs into wire base64 image parts for providerName.
+// OutgoingImages expands nowt-image:<sha256> blobs into wire base64 image parts for providerName.
 func OutgoingImages(items []json.RawMessage, sessionDir, providerName string) []json.RawMessage {
 	blobRoot := filepath.Join(sessionDir, ImageBlobDir)
 	out := make([]json.RawMessage, len(items))

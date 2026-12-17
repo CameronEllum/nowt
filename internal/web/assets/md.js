@@ -1,4 +1,4 @@
-// Text into markup, for the page of `freehand web`: the model's Markdown, language-aware code, and diffs.
+// Text into markup, for the page of `nowt web`: the model's Markdown, language-aware code, and diffs.
 // Everything is escaped first and only then given the few tags below, so nothing the model (or a file) writes becomes
 // markup of its own; web links are http(s), and local links are buttons whose paths are checked by the server.
 "use strict";
@@ -384,7 +384,7 @@ MATH_ALPHABETS.mathscr = MATH_ALPHABETS.mathcal;
 // The wide ones are the characters Chromium stretches over the whole base: ^, ¯ and → stay one letter wide.
 const ACCENTS = { hat: "^", widehat: "\u0302", tilde: "~", widetilde: "~", dot: "˙", ddot: "¨", vec: "→",
   acute: "´", grave: "`", check: "ˇ", breve: "˘", bar: "¯", overline: "‾", overrightarrow: "\u20d7",
-  overleftarrow: "←", overbrace: "⏞", underbrace: "⏟", underline: "_" };
+  overleftarrow: "←", overbrace: "⏞", underbrace: "⏟", underline: "_", dddot: "\u20db", ddddot: "\u20dc" };
 const MATH_SPACES = { ",": ".167em", ":": ".222em", ";": ".278em", "!": "-.167em", " ": ".333em",
   quad: "1em", qquad: "2em", enspace: ".5em", thinspace: ".167em" };
 const MATH_ENVS = new Set(("matrix pmatrix bmatrix Bmatrix vmatrix Vmatrix smallmatrix cases aligned align align* "
@@ -394,7 +394,7 @@ const MATH_ENVS = new Set(("matrix pmatrix bmatrix Bmatrix vmatrix Vmatrix small
 const BARE_ENVS = /^\s*\\begin\{(equation\*?|align\*?|gather\*?)\}/;
 const TEXT_SPACES = { ",": "\u2009", ":": "\u2005", ";": "\u2004", "!": "", quad: "\u2003", qquad: "\u2003\u2003" };
 const MATH_STYLES = { mathrm: "normal", mathit: "italic", mathbf: "bold", boldsymbol: "bold-italic",
-  bm: "bold-italic", mathsf: "sans-serif", mathtt: "monospace", mathcal: "script", mathscr: "script",
+  bm: "bold-italic", pmb: "bold", mathsf: "sans-serif", mathtt: "monospace", mathcal: "script", mathscr: "script",
   mathfrak: "fraktur" };
 
 // Native MathML supplies layout, stretchy fences and accessibility without a font download or a TeX runtime.

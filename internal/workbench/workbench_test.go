@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"freehand/internal/control"
-	"freehand/internal/session"
+	"nowt/internal/control"
+	"nowt/internal/session"
 )
 
 type fakeHub struct{ cwd string }
@@ -26,7 +26,7 @@ func (f fakeHub) ListProject(raw string, listed bool) (string, error) {
 }
 
 func TestWorkbenchCleanupNoDeadlockAndGitRefValidation(t *testing.T) {
-	t.Setenv("FREEHAND_HOME", t.TempDir())
+	t.Setenv("NOWT_HOME", t.TempDir())
 	wsID := "ws-cleanup-test"
 	wsDir := filepath.Join(session.WorkspacesDir(), wsID)
 	if err := os.MkdirAll(wsDir, 0o700); err != nil {

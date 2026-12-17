@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"freehand/internal/session"
+	"nowt/internal/session"
 )
 
 func TestServerSecurityAndStaticAndAPI(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("FREEHAND_HOME", home)
+	t.Setenv("NOWT_HOME", home)
 	t.Setenv("OPENAI_API_KEY", "test-key")
 	work := t.TempDir()
 

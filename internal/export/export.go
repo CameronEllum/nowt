@@ -13,8 +13,8 @@ import (
 	"sort"
 	"strings"
 
-	"freehand/internal/platform"
-	fhruntime "freehand/internal/runtime"
+	"nowt/internal/platform"
+	fhruntime "nowt/internal/runtime"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
 )
@@ -198,7 +198,7 @@ func StoreImage(dir string, data []byte) (string, error) {
 // ExportMarkdown formats the session timeline as Markdown (60-line output cap).
 func ExportMarkdown(sessDir string) string {
 	var b strings.Builder
-	b.WriteString("# Freehand Session " + filepath.Base(sessDir) + "\n\n")
+	b.WriteString("# Nowt Session " + filepath.Base(sessDir) + "\n\n")
 	for _, ev := range Timeline(sessDir) {
 		switch ev["kind"] {
 		case "user":
@@ -281,7 +281,7 @@ func ExportHTML(sessDir string) string {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Freehand Session %s</title>
+<title>Nowt Session %s</title>
 <style>
 :root{color-scheme:light dark;--bg:#0f0f12;--fg:#f5f5f2;--card:#1a1a20;--muted:#9c9ca1;--border:#2d2d35}
 @media(prefers-color-scheme:light){:root{--bg:#fafaf8;--fg:#111;--card:#f0f0ec;--muted:#666;--border:#dcdcd6}}
@@ -297,7 +297,7 @@ img{max-width:100%%;border-radius:8px;margin-top:.5rem}
 </style>
 </head>
 <body>
-<h1>Freehand Session %s</h1>
+<h1>Nowt Session %s</h1>
 %s
 </body>
 </html>`, html.EscapeString(filepath.Base(sessDir)), html.EscapeString(filepath.Base(sessDir)), body.String())

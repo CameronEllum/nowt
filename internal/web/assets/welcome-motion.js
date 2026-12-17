@@ -69,7 +69,7 @@
   function logo(svg, tag, logoMark) {
     const mark = svg.querySelector(".mark"), word = svg.querySelector(".word");
     const markPaths = [...mark.querySelectorAll("path")], wordPath = word.querySelector("path");
-    const pen = window.freehandPen(markPaths[0]);
+    const pen = window.nowtPen(markPaths[0]);
     const still = mark.cloneNode(true);
     for (const p of still.querySelectorAll("path")) p.setAttribute("d", logoMark);
     still.setAttribute("class", "mark-still");
@@ -111,9 +111,9 @@
 
   // Returns whether it plays: never under automation or reduced motion, nor under the opening animation, which has
   // just written the logo itself.
-  window.freehandWelcomeMotion = function freehandWelcomeMotion(box) {
+  window.nowtWelcomeMotion = function nowtWelcomeMotion(box) {
     if (navigator.webdriver || matchMedia("(prefers-reduced-motion: reduce)").matches
-      || root.classList.contains("splashing") || !window.freehandPen) return false;
+      || root.classList.contains("splashing") || !window.nowtPen) return false;
     const brand = box.querySelector(".welcome-brand"), tagline = box.querySelector(".welcome-tagline");
     if (!brand) return false;
     const holders = [brand, tagline].filter(Boolean);

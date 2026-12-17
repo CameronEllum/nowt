@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"freehand/internal/platform"
+	"nowt/internal/platform"
 )
 
 const MaxInstructionChars = 40_000
@@ -25,15 +25,15 @@ type Skill struct {
 	DisableModelInvocation bool   `json:"disable_model_invocation,omitempty"`
 }
 
-// DiscoverSkills searches ~/.freehand/skills and (when project=true) repo/cwd .agents/skills and .freehand/skills.
+// DiscoverSkills searches ~/.nowt/skills and (when project=true) repo/cwd .agents/skills and .nowt/skills.
 func DiscoverSkills(cwd string, project bool) []Skill {
 	var roots []string
-	roots = append(roots, filepath.Join(platform.FreehandHome(), "skills"))
+	roots = append(roots, filepath.Join(platform.NowtHome(), "skills"))
 	if project && cwd != "" {
 		if gr := GitRoot(cwd); gr != "" && gr != cwd {
-			roots = append(roots, filepath.Join(gr, ".agents", "skills"), filepath.Join(gr, ".freehand", "skills"))
+			roots = append(roots, filepath.Join(gr, ".agents", "skills"), filepath.Join(gr, ".nowt", "skills"))
 		}
-		roots = append(roots, filepath.Join(cwd, ".agents", "skills"), filepath.Join(cwd, ".freehand", "skills"))
+		roots = append(roots, filepath.Join(cwd, ".agents", "skills"), filepath.Join(cwd, ".nowt", "skills"))
 	}
 
 	byName := map[string]Skill{}
@@ -111,7 +111,7 @@ func parseFrontMatter(text string) map[string]string {
 func OwnCommand() string {
 	exe, err := os.Executable()
 	if err != nil || exe == "" {
-		return "freehand"
+		return "nowt"
 	}
 	if strings.ContainsAny(exe, " \t\"") {
 		return `"` + exe + `"`

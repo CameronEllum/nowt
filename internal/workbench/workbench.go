@@ -19,14 +19,14 @@ import (
 	"sync"
 	"time"
 
-	"freehand/internal/connections"
-	"freehand/internal/control"
-	"freehand/internal/gitflow"
-	"freehand/internal/limits"
-	"freehand/internal/platform"
-	fhruntime "freehand/internal/runtime"
-	"freehand/internal/session"
-	"freehand/internal/terminals"
+	"nowt/internal/connections"
+	"nowt/internal/control"
+	"nowt/internal/gitflow"
+	"nowt/internal/limits"
+	"nowt/internal/platform"
+	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
+	"nowt/internal/terminals"
 )
 
 type WorkbenchError struct {
@@ -76,7 +76,7 @@ type Workbench struct {
 }
 
 func New(hub HubAPI) *Workbench {
-	_ = platform.EnsurePrivateDir(platform.FreehandHome())
+	_ = platform.EnsurePrivateDir(platform.NowtHome())
 	return &Workbench{
 		Hub:       hub,
 		Started:   float64(time.Now().UnixMilli()) / 1000.0,
@@ -234,7 +234,7 @@ func (w *Workbench) Get(action string, query map[string]string) (map[string]any,
 			"started":      w.Started,
 			"busy":         w.Hub.Busy(),
 			"build":        w.Hub.Build(),
-			"home":         platform.FreehandHome(),
+			"home":         platform.NowtHome(),
 			"git":          gitErr == nil,
 			"disk_free":    uint64(1024 * 1024 * 1024),
 			"ui_bytes":     UIStateSize(),
@@ -292,7 +292,7 @@ func (w *Workbench) Get(action string, query map[string]string) (map[string]any,
 			"providers": []string{"openai-responses", "openai-chat", "anthropic", "copilot"},
 		}, nil
 	case "skills":
-		root := filepath.Join(platform.FreehandHome(), "skills")
+		root := filepath.Join(platform.NowtHome(), "skills")
 		var items []map[string]any
 		if entries, err := os.ReadDir(root); err == nil {
 			for _, e := range entries {
@@ -596,7 +596,7 @@ func (w *Workbench) Post(action string, data map[string]any) (map[string]any, er
 			return nil, &WorkbenchError{Status: 404, Message: "Not a session."}
 		}
 		_ = platform.RemoveAll(p)
-		_ = platform.RemoveAll(filepath.Join(platform.FreehandHome(), "trace", id))
+		_ = platform.RemoveAll(filepath.Join(platform.NowtHome(), "trace", id))
 		return map[string]any{"ok": true}, nil
 	case "cleanup":
 		id, _ := data["id"].(string)
@@ -617,7 +617,7 @@ func (w *Workbench) Post(action string, data map[string]any) (map[string]any, er
 		if !skillNameRe.MatchString(name) {
 			return nil, &WorkbenchError{Status: 400, Message: "Invalid skill name."}
 		}
-		root := filepath.Join(platform.FreehandHome(), "skills")
+		root := filepath.Join(platform.NowtHome(), "skills")
 		dir := filepath.Join(root, name)
 		target := filepath.Join(dir, "SKILL.md")
 		if data["remove"] == true {

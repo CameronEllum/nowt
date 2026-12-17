@@ -5,8 +5,8 @@ import (
 	"os/exec"
 	"path/filepath"
 
-	"freehand/internal/platform"
-	"freehand/internal/session"
+	"nowt/internal/platform"
+	"nowt/internal/session"
 )
 
 func cmdDoctor() int {
@@ -43,11 +43,11 @@ func cmdDoctor() int {
 		check("credentials", true, true, "configured")
 	}
 
-	authPath := filepath.Join(platform.FreehandHome(), "auth.json")
+	authPath := filepath.Join(platform.NowtHome(), "auth.json")
 	okAuth, detailAuth := platform.CheckPrivateFile(authPath)
 	check("auth.json", okAuth, true, detailAuth)
 
-	webPath := filepath.Join(platform.FreehandHome(), "web.json")
+	webPath := filepath.Join(platform.NowtHome(), "web.json")
 	okWeb, detailWeb := platform.CheckPrivateFile(webPath)
 	check("web.json", okWeb, true, detailWeb)
 

@@ -160,7 +160,7 @@ func (r *Registry) Statuses(store *Store) []PluginStatus {
 	return out
 }
 
-// DefaultRegistry loads plugins from platform.FreehandHome().
+// DefaultRegistry loads plugins from platform.NowtHome().
 func DefaultRegistry() *Registry {
 	return NewRegistry(NewStore("").Root)
 }

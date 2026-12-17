@@ -108,14 +108,32 @@ func TestPhysicsStressMathCases(t *testing.T) {
 		ban  []string
 	}{
 		{
+			// \mathbf and \boldsymbol are bold codepoints: U+1D42B bold r, U+1D73D bold italic theta.
 			expr: `m\ddot{\mathbf{r}} = F(\mathbf{r}, \dot{\mathbf{r}}, t)`,
-			want: []string{"m" + "r\u0308", "r\u0307"},
+			want: []string{"m\U0001D42B\u0308", "\U0001D42B\u0307"},
 			ban:  []string{"ddot", "mathbf"},
 		},
 		{
 			expr: `\dot{\boldsymbol{\theta}}`,
-			want: []string{"θ\u0307"},
+			want: []string{"\U0001D73D\u0307"},
 			ban:  []string{"boldsymbol"},
+		},
+		{
+			// \bm is bold italic; \mathbf and \pmb are upright bold.
+			expr: `\bm{v} + \mathbf{v} + \pmb{v}`,
+			want: []string{"\U0001D497 + \U0001D42F + \U0001D42F"},
+			ban:  []string{"bm", "mathbf", "pmb"},
+		},
+		{
+			// An accent rides the first letter of a longer base instead of leaking the command name.
+			expr: `\ddot{AB}`,
+			want: []string{"A\u0308B"},
+			ban:  []string{"ddot"},
+		},
+		{
+			expr: `\dddot{x} + \ddddot{x}`,
+			want: []string{"x\u20db", "x\u20dc"},
+			ban:  []string{"dddot"},
 		},
 		{
 			expr: `\ell\ddot{\theta} + g\sin\theta = 0`,

@@ -6,7 +6,7 @@
     ["usage", "Usage", "用量"], ["trash", "Trash", "废纸篓"],
     ["skills", "Skills", "技能管理"], ["appearance", "Appearance", "外观"],
     ["health", "About", "关于"], ["compaction", "Context", "上下文"], ["shortcuts", "Shortcuts", "快捷键"]];
-  const prefs = recall("freehand.appearance", { language: "en", font: "system", size: 14, density: "comfortable" });
+  const prefs = recall("nowt.appearance", { language: "en", font: "system", size: 14, density: "comfortable" });
   // The active language may change after the startup preferences were loaded.
   const tr = (en, zh) => document.documentElement.lang === "zh-CN" ? zh || en : en;
   const label = (key) => { const s = sections.find((s) => s[0] === key); return tr(s[1], s[2]); };
@@ -14,7 +14,7 @@
     files: "Alt+1", git: "Alt+2", terminal: "Mod+J", tasks: "Alt+4", health: "Alt+5", panel: "Mod+Alt+B" };
   let recordingKey = false;
   const syncKeys = () => {
-    const keys = { ...defaultKeys, ...recall("freehand.keybindings", {}) };
+    const keys = { ...defaultKeys, ...recall("nowt.keybindings", {}) };
     desktop?.setShortcuts?.(keys).catch(() => toast("Native shortcut settings could not be updated."));
     const hint = $("new").querySelector("kbd");
     if (hint) hint.textContent = keys.new.replace("Mod+", MOD);
@@ -212,7 +212,7 @@
     })();
   }
   async function editor(path = ".", line = 1, sid = view.session) {
-    await post("editor", { path, line, editor: recall("freehand.editor", "code") }, sid);
+    await post("editor", { path, line, editor: recall("nowt.editor", "code") }, sid);
   }
   async function saveAs(path, sid) {
     const name = path.split("/").pop();
@@ -238,7 +238,7 @@
     }
   }
   async function open(key = selected) {
-    if (key === "terminal") { window.freehandPanels?.terminal.show(); return; }
+    if (key === "terminal") { window.nowtPanels?.terminal.show(); return; }
     if (settingsTab[key]) {
       if (settingsHost?.isConnected && settingsHost.closest("dialog")?.open && settingsKey === key) {
         return render(key, settingsHost);
@@ -338,13 +338,13 @@
           steps.append(button(tr("Install Codex CLI…", "安装 Codex CLI…"), async () => {
             // the button only asks; what will run is spelled out, and nothing runs until the person agrees
             const yes = await confirmDialog(tr("Install the Codex CLI?", "安装 Codex CLI？"),
-              tr(`Freehand will run “${item.install}” on this computer. That downloads OpenAI's Codex command-line `
+              tr(`Nowt will run “${item.install}” on this computer. That downloads OpenAI's Codex command-line `
                 + "program from the npm registry and installs it for your user account, next to your other global "
-                + "npm programs. Nothing else is changed, and Freehand does not read Codex's sign-in. Afterwards, "
+                + "npm programs. Nothing else is changed, and Nowt does not read Codex's sign-in. Afterwards, "
                 + `run “${item.login}” in a terminal to sign in. You can remove it later with `
                 + "“npm uninstall -g @openai/codex”.",
-              `Freehand 将在这台电脑上运行“${item.install}”：从 npm 仓库下载 OpenAI 的 Codex 命令行程序，并安装到`
-                + "你的用户账号下（与其他全局 npm 程序放在一起）。不会改动其他内容，Freehand 也不会读取 Codex 的登录"
+              `Nowt 将在这台电脑上运行“${item.install}”：从 npm 仓库下载 OpenAI 的 Codex 命令行程序，并安装到`
+                + "你的用户账号下（与其他全局 npm 程序放在一起）。不会改动其他内容，Nowt 也不会读取 Codex 的登录"
                 + `信息。安装后请在终端运行“${item.login}”登录。之后可用“npm uninstall -g @openai/codex”卸载。`),
               tr("Install", "安装"));
             if (!yes) return;
@@ -785,7 +785,7 @@
             }, "danger")));
           content.append(button("New isolated worktree…", async () => {
             const branch = await askText("New worktree",
-              "New branch name. The folder is managed under Freehand/worktrees.");
+              "New branch name. The folder is managed under Nowt/worktrees.");
             if (branch) await op("worktree-add", { branch });
           }));
         },
@@ -799,7 +799,7 @@
       tabs.firstChild.classList.add("on"); views.Changes();
     },
     async preview(body, sid) {
-      const saved = recall("freehand.previewURLs", {});
+      const saved = recall("nowt.previewURLs", {});
       const frame = el("iframe", "dev-preview"); frame.title = "Local development server";
       frame.setAttribute("sandbox", "allow-scripts allow-forms allow-same-origin allow-modals allow-downloads");
       frame.referrerPolicy = "no-referrer";
@@ -810,7 +810,7 @@
       const stage = el("div", "preview-stage");
       const problem = el("p", "preview-problem");
       // a page as wide as the panel, or as a phone is
-      let phone = recall("freehand.previewPhone", false);
+      let phone = recall("nowt.previewPhone", false);
       const fit = () => {
         stage.classList.toggle("phone", phone);
         for (const [node, on] of [[wide, !phone], [narrow, phone]]) node.setAttribute("aria-pressed", String(on));
@@ -820,12 +820,12 @@
         const u = new URL(/^[a-z]+:\/\//i.test(typed) ? typed : `http://${typed}`);
         if (!["http:", "https:"].includes(u.protocol) || !["127.0.0.1", "localhost"].includes(u.hostname)
           || !u.port || u.username || u.password || u.port === location.port) throw new Error("Use a different local "
-            + "development port, not Freehand's own service. Example: http://localhost:3000");
+            + "development port, not Nowt's own service. Example: http://localhost:3000");
         address.value = typed;
         // Cookies are host-scoped, not port-scoped. Never disclose this app's cookie to a development server.
         u.hostname = location.hostname === "localhost" ? "127.0.0.1" : "localhost";
         frame.src = u.href;
-        saved[sid] = typed; keep("freehand.previewURLs", saved);
+        saved[sid] = typed; keep("nowt.previewURLs", saved);
         stage.replaceChildren(frame);
         problem.textContent = tr("A blank page? The server may refuse to be framed: open it in your browser.",
           "页面空白？服务器可能禁止嵌入，请在浏览器中打开。");
@@ -833,9 +833,9 @@
       const connect = () => { try { load(); } catch (error) { problem.textContent = error.message; } };
       const form = el("form", "preview-bar");
       const wide = tool("monitor", tr("As wide as the panel", "与面板同宽"), () => { phone = false;
-        keep("freehand.previewPhone", false); fit(); }, "toggle");
+        keep("nowt.previewPhone", false); fit(); }, "toggle");
       const narrow = tool("phone", tr("As wide as a phone", "手机宽度"), () => { phone = true;
-        keep("freehand.previewPhone", true); fit(); }, "toggle");
+        keep("nowt.previewPhone", true); fit(); }, "toggle");
       const devices = el("span", "preview-devices");
       devices.append(wide, narrow);
       form.append(tool("refresh", tr("Load again", "重新加载"), connect), address, devices,
@@ -843,7 +843,7 @@
           connect(); if (frame.src) window.open(frame.src, "_blank", "noopener,noreferrer");
         }));
       form.addEventListener("submit", (event) => { event.preventDefault(); connect(); });
-      const terminal = button(tr("Open a terminal", "打开终端"), () => window.freehandPanels?.terminal.show());
+      const terminal = button(tr("Open a terminal", "打开终端"), () => window.nowtPanels?.terminal.show());
       const go = button(tr("Open", "打开"), connect, "ink");
       stage.append(panelEmpty("globe", tr("Preview a local site", "预览本地网站"), tr("Start your dev server in a "
         + "terminal, then type its address above. Only addresses on this computer open here.", "先在终端里启动开发"
@@ -1437,8 +1437,8 @@
           // Vertex AI: Google's own tools keep the sign-in; there is no key to paste here
           if (p.config.auth === "google") return sub(tr("Google Cloud sign-in", "Google Cloud 登录"),
             p.credential?.ready ? tr("Found on this computer.", "已在本机找到。")
-              : tr("Run `gcloud auth application-default login`, and install freehand-ai[vertex].",
-                "请运行 `gcloud auth application-default login`，并安装 freehand-ai[vertex]。"));
+              : tr("Run `gcloud auth application-default login`, and install nowt-ai[vertex].",
+                "请运行 `gcloud auth application-default login`，并安装 nowt-ai[vertex]。"));
           const box = textBox("", "password", tr("Paste your API key", "粘贴 API 密钥"));
           box.autocomplete = "new-password";
           box.setAttribute("aria-label", "API key");
@@ -1838,8 +1838,8 @@
         };
         if (preset.id === "copilot") {
           const ready = data.items.some((p) => p.config.provider === "copilot" && p.credential?.ready);
-          nodes.push(actions(tr("Authorize with a GitHub device code. Requires freehand-ai[copilot].",
-            "通过 GitHub 设备码授权。需要安装 freehand-ai[copilot]。"),
+          nodes.push(actions(tr("Authorize with a GitHub device code. Requires nowt-ai[copilot].",
+            "通过 GitHub 设备码授权。需要安装 nowt-ai[copilot]。"),
           button(ready ? tr("Add", "添加") : tr("Sign in with GitHub", "使用 GitHub 登录"),
             () => ready ? create() : signIn(create, "copilot"), "ink")));
         } else if (preset.id === "chatgpt") {
@@ -1856,10 +1856,10 @@
         if (signin?.consent) {
           // Copilot's runtime runs with its keychain off: the person agrees to a credential file before any device
           // code is issued, instead of authorizing on GitHub and being refused afterwards.
-          const ask = el("div", "card signin-consent", tr("Freehand runs the official Copilot runtime with its "
+          const ask = el("div", "card signin-consent", tr("Nowt runs the official Copilot runtime with its "
             + "system keychain turned off, so your GitHub sign-in is kept in a file under "
             + `${signin.consent} instead of the keychain.`,
-            "Freehand 运行官方 Copilot 运行时时关闭了系统钥匙串，因此你的 GitHub 登录信息会保存在 "
+            "Nowt 运行官方 Copilot 运行时时关闭了系统钥匙串，因此你的 GitHub 登录信息会保存在 "
             + `${signin.consent} 下的文件中，而不是钥匙串里。`));
           ask.setAttribute("role", "group");
           ask.append(actions("", button(tr("Cancel", "取消"), () => ask.remove()),
@@ -2156,7 +2156,7 @@
       provider.addEventListener("change", showTiers);
       showTiers();
       const connection = [
-        card(tr("Protocol", "协议"), tr("How Freehand talks to the service", "Freehand 与服务通信的方式"), provider),
+        card(tr("Protocol", "协议"), tr("How Nowt talks to the service", "Nowt 与服务通信的方式"), provider),
         entry("api_base", tr("Endpoint", "接口地址"), tr("Empty: the service's own. OpenAI APIs usually include /v1.",
           "留空使用服务默认地址。OpenAI 兼容接口通常需要包含 /v1。"), "https://…"),
         card(tr("Authentication", "认证方式"), tr("Automatic prefers ChatGPT on OpenAI's own endpoint. "
@@ -2544,7 +2544,7 @@
       // the theme is kept by the server (every page and window shares it); the rest below is this browser's
       const themeNow = ["light", "dark"].includes(document.documentElement.dataset.theme)
         ? document.documentElement.dataset.theme : "system";
-      const change = (key, v) => { prefs[key] = v; keep("freehand.appearance", prefs); applyAppearance(); };
+      const change = (key, v) => { prefs[key] = v; keep("nowt.appearance", prefs); applyAppearance(); };
       const font = select([["system", tr("System", "系统")], ["serif", tr("Serif", "衬线")],
         ["mono", tr("Monospace", "等宽")]], prefs.font, (v) => change("font", v));
       // a size to pick from a list, as in the system's own settings, not a number to type and check
@@ -2570,12 +2570,12 @@
         card(tr("Font", "字体"), tr("Of conversations and the message box", "用于对话与输入框"), font),
         card(tr("Font size", "字号"), "", fontSize),
         el("h3", "", tr("Language", "语言")),
-        card(tr("Language", "语言"), tr("Of Freehand's own words; the model answers in yours", "界面语言；模型会用你的语言回答"),
+        card(tr("Language", "语言"), tr("Of Nowt's own words; the model answers in yours", "界面语言；模型会用你的语言回答"),
           language));
     },
     async shortcuts(body) {
       body.replaceChildren();
-      const bindings = recall("freehand.keybindings", {});
+      const bindings = recall("nowt.keybindings", {});
       for (const [id, fallback] of Object.entries(defaultKeys)) {
         const title = { new: tr("New conversation", "新建会话"), switcher: tr("Go anywhere", "快速跳转"),
           settings: tr("Settings", "设置"), sidebar: tr("Show or hide the sidebar", "显示或隐藏侧边栏"),
@@ -2601,7 +2601,7 @@
               toast("Choose a unique modified shortcut. Editing and system shortcuts are reserved.");
               bind.textContent = pretty(bindings[id] || fallback); return;
             }
-            bindings[id] = combo; keep("freehand.keybindings", bindings); bind.textContent = pretty(combo); syncKeys();
+            bindings[id] = combo; keep("nowt.keybindings", bindings); bind.textContent = pretty(combo); syncKeys();
           };
           document.addEventListener("keydown", capture, true);
         }, "keys-button");
@@ -2609,25 +2609,25 @@
         bind.title = tr("Choose, then press the new keys. Esc keeps this one.", "点击后按下新的组合键，Esc 保持不变。");
         body.append(card(title, "", bind));
       }
-      body.append(actions("", button(tr("Restore defaults", "恢复默认"), () => { keep("freehand.keybindings", {});
+      body.append(actions("", button(tr("Restore defaults", "恢复默认"), () => { keep("nowt.keybindings", {});
         syncKeys(); open("shortcuts"); }, "quiet-btn")));
     },
     async health(body) {
       const data = await request("health");
       if (!active(body)) return;
-      const draftError = window.freehandStorage?.error;
+      const draftError = window.nowtStorage?.error;
       const help = [];
       help.push(card(tr("Diagnostics", "诊断信息"), tr("The service's state for a bug report, without your files or "
         + "keys", "用于反馈问题的服务状态，不含文件与密钥"), button(tr("Copy diagnostics", "复制诊断信息"),
         () => copy(JSON.stringify({ ...data, home: "[local user directory]", origin: location.origin,
-          draft_error: window.freehandStorage?.error || null }, null, 2)))));
+          draft_error: window.nowtStorage?.error || null }, null, 2)))));
       help.push(card(tr("The message box", "输入框"), tr("What you are writing is saved as you type",
         "输入的内容会随时保存"), button(tr("Flush drafts", "立即保存草稿"), async () => {
-        keepDraft(); saveDrafts(); await window.freehandStorage.flush(); toast(tr("Drafts saved", "草稿已保存"));
+        keepDraft(); saveDrafts(); await window.nowtStorage.flush(); toast(tr("Drafts saved", "草稿已保存"));
       }), button(tr("Export current draft", "导出当前草稿"), () => {
         const blob = new Blob([JSON.stringify({ text: input.value, files: view.files, images: view.images },
           null, 2)], { type: "application/json" });
-        const link = el("a"); link.href = URL.createObjectURL(blob); link.download = "freehand-draft.json";
+        const link = el("a"); link.href = URL.createObjectURL(blob); link.download = "nowt-draft.json";
         link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 5000);
       })));
       if (desktop?.restartService) help.push(card(tr("Restart the service", "重启服务"), tr("Running turns stop a "
@@ -2635,7 +2635,7 @@
         + "会保留。"), button(tr("Restart service…", "重启服务…"), async () => {
         if (await danger("Restart local service?", "Running agent tasks block restart. Local terminals will be "
           + "closed. Conversations and saved drafts are kept.", "Restart")) {
-          keepDraft(); saveDrafts(); await window.freehandStorage.flush(); await desktop.restartService();
+          keepDraft(); saveDrafts(); await window.nowtStorage.flush(); await desktop.restartService();
         }
       })));
       if (desktop?.checkUpdates) help.push(card(tr("Updates", "更新"), "", button(tr("Check for updates", "检查更新"),
@@ -2671,14 +2671,14 @@
   }
   document.addEventListener("keydown", (event) => {
     if (recordingKey || event.isComposing || dialog.open) return;
-    const bindings = { ...defaultKeys, ...recall("freehand.keybindings", {}) };
+    const bindings = { ...defaultKeys, ...recall("nowt.keybindings", {}) };
     const combo = chord(event), found = Object.entries(bindings).find(([, key]) => key === combo);
     // in the terminal every key is the shell's, but the ones that hide it or the panel
     if (event.target.closest?.(".termdock") && !(found && ["terminal", "panel"].includes(found[0]))) return;
     if (found) {
       event.preventDefault(); event.stopImmediatePropagation();
       const actions = { new: clearSession, switcher: commandPalette, settings: openSettings, sidebar: toggleSide,
-        terminal: () => window.freehandPanels?.terminal.toggle(), panel: () => window.freehandPanels?.togglePanel() };
+        terminal: () => window.nowtPanels?.terminal.toggle(), panel: () => window.nowtPanels?.togglePanel() };
       if (actions[found[0]]) actions[found[0]](); else open(found[0]);
     } else if (Object.values(defaultKeys).includes(combo)) {
       event.preventDefault(); event.stopImmediatePropagation();
@@ -2696,21 +2696,21 @@
     }
     input.placeholder = tr("Ask anything, or describe a task", "问个问题，或描述你想完成的任务");
     if (!view.state?.title && !$("title").isContentEditable) $("title").textContent = tr("New conversation", "新建会话");
-    window.freehandLanguage?.(prefs.language);
+    window.nowtLanguage?.(prefs.language);
   }
   const inbox = $("inbox");
   inbox.prepend(activityGlyph());
   inbox.addEventListener("click", () => open("tasks"));
   const storageStatus = el("button", "draft-storage-status");
-  storageStatus.textContent = window.freehandStorage?.error || "";
+  storageStatus.textContent = window.nowtStorage?.error || "";
   storageStatus.hidden = !storageStatus.textContent;
   storageStatus.setAttribute("role", "status");
   storageStatus.addEventListener("click", async () => {
-    if (await window.freehandStorage.flush()) return;
+    if (await window.nowtStorage.flush()) return;
     open("health");
   });
   $("dock").prepend(storageStatus);
-  addEventListener("freehand-storage", (event) => {
+  addEventListener("nowt-storage", (event) => {
     storageStatus.textContent = event.detail; storageStatus.hidden = !event.detail;
   });
   // Settings opening anew: Models starts from its overview, or from adding *adding* when a page asked for that
@@ -2719,7 +2719,7 @@
     if (adding === "advanced") modelsView.advanced = "active";     // the default connection's full editor
     else if (adding) modelsView.adding = adding;
   };
-  window.freehandWorkbench = { open, render, feedback, editor, resetModels, selected: () => selected,
+  window.nowtWorkbench = { open, render, feedback, editor, resetModels, selected: () => selected,
     actions: () => sections.map((s) => ({
       label: label(s[0]), detail: settingsTab[s[0]] ? tr("Settings", "设置") : tr("Side panel", "侧边面板"),
       run: () => open(s[0]),

@@ -52,7 +52,7 @@ type Pricing struct {
 	Output      float64 `json:"output,omitempty"`
 }
 
-// CatalogModels returns all models loaded from $FREEHAND_HOME/models.yaml (or empty if not fetched yet).
+// CatalogModels returns all models loaded from $NOWT_HOME/models.yaml (or empty if not fetched yet).
 func Bundled() map[string]ModelInfo {
 	cat, err := LoadCatalog(CatalogPath())
 	if err != nil || cat == nil {
@@ -110,7 +110,7 @@ func BundledEfforts() map[string]map[string]string {
 	return CleanEfforts(raw)
 }
 
-// Lookup returns metadata for model ID from $FREEHAND_HOME/models.yaml.
+// Lookup returns metadata for model ID from $NOWT_HOME/models.yaml.
 func Lookup(model string) ModelInfo {
 	cat, err := LoadCatalog(CatalogPath())
 	if err != nil || cat == nil {

@@ -26,7 +26,7 @@ type PriceTier struct {
 	Long        *PriceTier
 }
 
-// BuiltinPricing mirrors upstream PRICING in src/freehand/runtime/agent.py.
+// BuiltinPricing mirrors upstream PRICING in src/nowt/runtime/agent.py.
 var BuiltinPricing = map[string]PriceTier{
 	// OpenAI
 	"gpt-6.2-astra": {Input: 8, CachedInput: 0.40, CacheWrite: 10, Output: 40, LongAbove: 272_000, Long: &PriceTier{Input: 16, CachedInput: 0.80, CacheWrite: 20, Output: 60}},
@@ -88,7 +88,7 @@ var BuiltinPricing = map[string]PriceTier{
 
 var baseModelPrefixes = []string{"claude-", "gemini-", "deepseek-", "kimi-", "qwen", "glm-", "minimax-", "grok-"}
 
-// DefaultConfig returns a fresh copy of DEFAULT_CONFIG matching upstream FreeHand.
+// DefaultConfig returns a fresh copy of DEFAULT_CONFIG matching upstream Nowt.
 func DefaultConfig() map[string]any {
 	return map[string]any{
 		"provider":                     "openai-responses",

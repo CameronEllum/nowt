@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"sync"
 
-	"freehand/internal/mcp"
-	"freehand/internal/platform"
+	"nowt/internal/mcp"
+	"nowt/internal/platform"
 )
 
 const MaxSessionServers = 64
@@ -40,7 +40,7 @@ func StartBroker(sessionDir string, clientServers []map[string]any, globalNames 
 		return nil, fmt.Errorf("session ACP lock busy: %w", err)
 	}
 
-	sockDir, err := os.MkdirTemp("", "freehand-acp-*")
+	sockDir, err := os.MkdirTemp("", "nowt-acp-*")
 	if err != nil {
 		_ = lock.Unlock()
 		return nil, err

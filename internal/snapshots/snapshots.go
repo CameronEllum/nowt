@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"freehand/internal/platform"
-	"freehand/internal/session"
+	"nowt/internal/platform"
+	"nowt/internal/session"
 )
 
 const (
@@ -110,7 +110,7 @@ func NewSnapshots(sessionDir, workdir string) *Snapshots {
 			if base == "" || base == "." || base == string(filepath.Separator) {
 				base = "root"
 			}
-			s.GitDir = filepath.Join(platform.FreehandHome(), "snapshots", fmt.Sprintf("%s-%s", base, hex.EncodeToString(sum[:])[:16]))
+			s.GitDir = filepath.Join(platform.NowtHome(), "snapshots", fmt.Sprintf("%s-%s", base, hex.EncodeToString(sum[:])[:16]))
 		}
 	}
 	return s
@@ -142,7 +142,7 @@ func isDriveRoot(p string) bool {
 }
 
 func (s *Snapshots) indexPath() string { return filepath.Join(s.SessionDir, "snapshots.json") }
-func (s *Snapshots) lockPath() string  { return filepath.Join(s.GitDir, "freehand.lock") }
+func (s *Snapshots) lockPath() string  { return filepath.Join(s.GitDir, "nowt.lock") }
 
 func (s *Snapshots) Entries() []Entry {
 	raw, err := os.ReadFile(s.indexPath())
@@ -183,8 +183,8 @@ func (s *Snapshots) gitArgs(withWorkTree bool, args ...string) []string {
 		base = append(base, "--work-tree="+s.Workdir)
 	}
 	base = append(base,
-		"-c", "user.name=freehand",
-		"-c", "user.email=freehand@localhost",
+		"-c", "user.name=nowt",
+		"-c", "user.email=nowt@localhost",
 		"-c", "commit.gpgsign=false",
 	)
 	return append(base, args...)

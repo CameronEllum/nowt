@@ -7,7 +7,7 @@
   "device_authorization_url": "https://idp.example.com/oauth2/device/code",
   "token_url": "https://idp.example.com/oauth2/token",
   "revocation_url": "https://idp.example.com/oauth2/revoke",
-  "client_id": "freehand-cli",
+  "client_id": "nowt-cli",
   "scopes": ["openid", "profile", "llm.invoke", "offline_access"],
   "header_name": "Authorization",
   "header_prefix": "Bearer "
