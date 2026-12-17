@@ -357,8 +357,8 @@ func updateDoing(event, was map[string]any) map[string]any {
 }
 
 func (c *Controller) State() map[string]any {
-	cfg := c.Agent.Cfg
-	m := c.Agent.Meta
+	cfg := c.Agent.CfgSnapshot()
+	m := c.Agent.MetaSnapshot()
 	info := session.Info(c.Dir)
 	if info == nil {
 		info = map[string]any{}
@@ -1500,7 +1500,7 @@ func (c *Controller) Context() map[string]any {
 	if total == 0 {
 		total = 1
 	}
-	tok := int(jsonFloat(c.Agent.Meta["last_context_tokens"]))
+	tok := int(jsonFloat(c.Agent.MetaValue("last_context_tokens")))
 	for _, r := range rows {
 		ch := r["chars"].(int)
 		if tok > 0 {
@@ -1509,10 +1509,11 @@ func (c *Controller) Context() map[string]any {
 			r["tokens"] = (ch + 2) / 4
 		}
 	}
+	cfg := c.Agent.CfgSnapshot()
 	return map[string]any{
 		"items":  rows,
 		"tokens": tok,
-		"window": c.Agent.Cfg["context_window"],
+		"window": cfg["context_window"],
 		"path":   c.Agent.TranscriptPath(),
 	}
 }

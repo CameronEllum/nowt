@@ -798,7 +798,7 @@ func applyVendorSessionHeaders(req *http.Request, endpoint string, agent *Agent)
 	if req == nil || agent == nil {
 		return
 	}
-	sid, _ := agent.Meta["session_id"].(string)
+	sid, _ := agent.MetaValue("session_id").(string)
 	if sid == "" && agent.Root != "" {
 		sid = filepath.Base(agent.Root)
 	}

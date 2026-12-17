@@ -454,12 +454,13 @@ func (m *Model) applyRename(title string) tea.Cmd {
 }
 
 func (m *Model) showStatus() {
-	prov := fhruntime.CfgString(m.Agent.Cfg, "provider", "")
-	model := fhruntime.CfgString(m.Agent.Cfg, "model", "")
-	eff := fhruntime.CfgString(m.Agent.Cfg, "reasoning_effort", "")
-	authMode := fhruntime.CfgString(m.Agent.Cfg, "auth", "auto")
-	base := fhruntime.CfgString(m.Agent.Cfg, "api_base", fhruntime.DefaultAPIBases[prov])
-	used, win := int(jsonFloat(m.Agent.Meta["last_input_tokens"])), contextWindowFor(m.Agent.Cfg, model)
+	cfg := m.Agent.CfgSnapshot()
+	prov := fhruntime.CfgString(cfg, "provider", "")
+	model := fhruntime.CfgString(cfg, "model", "")
+	eff := fhruntime.CfgString(cfg, "reasoning_effort", "")
+	authMode := fhruntime.CfgString(cfg, "auth", "auto")
+	base := fhruntime.CfgString(cfg, "api_base", fhruntime.DefaultAPIBases[prov])
+	used, win := int(jsonFloat(m.Agent.MetaValue("last_context_tokens"))), contextWindowFor(cfg, model)
 	pct := 0.0
 	if win > 0 {
 		pct = float64(used) / float64(win) * 100
@@ -477,7 +478,7 @@ func (m *Model) showStatus() {
 }
 
 func (m *Model) showUsage() {
-	meta := m.Agent.Meta
+	meta := m.Agent.MetaSnapshot()
 	sessLine := fmt.Sprintf(
 		"Session: %v calls · %v in (%v cached) · %v out · $%.4f",
 		meta["model_calls"], meta["input_tokens"], meta["cached_tokens"], meta["output_tokens"], jsonFloat(meta["cost_usd"]),

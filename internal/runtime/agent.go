@@ -80,6 +80,7 @@ type Agent struct {
 	CatalogLookup  func(model string) *PriceTier
 
 	mu              sync.Mutex
+	stateMu         sync.RWMutex
 	cancelFlag      bool
 	cancelFn        context.CancelFunc
 	procGroup       *platform.ProcessGroup
@@ -187,11 +188,74 @@ func (a *Agent) HarnessLogPath() string     { return filepath.Join(a.LogDir, "ha
 func (a *Agent) SessionLockPath() string    { return filepath.Join(a.StateDir, "session.lock") }
 
 func (a *Agent) metaInt(key string) int {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
 	return int(jsonFloat(a.Meta[key]))
 }
 
 func (a *Agent) metaFloat(key string) float64 {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
 	return jsonFloat(a.Meta[key])
+}
+
+// MetaValue returns a single metadata field safely across concurrent readers/writers.
+func (a *Agent) MetaValue(key string) any {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.Meta[key]
+}
+
+// SetMeta sets a single metadata field safely across concurrent readers/writers.
+func (a *Agent) SetMeta(key string, val any) {
+	a.stateMu.Lock()
+	if a.Meta == nil {
+		a.Meta = defaultMeta()
+	}
+	a.Meta[key] = val
+	a.stateMu.Unlock()
+}
+
+func (a *Agent) addMetaInt(key string, delta int) {
+	a.stateMu.Lock()
+	if a.Meta == nil {
+		a.Meta = defaultMeta()
+	}
+	a.Meta[key] = int(jsonFloat(a.Meta[key])) + delta
+	a.stateMu.Unlock()
+}
+
+func (a *Agent) addMetaFloat(key string, delta float64, decimals int) {
+	a.stateMu.Lock()
+	if a.Meta == nil {
+		a.Meta = defaultMeta()
+	}
+	a.Meta[key] = roundTo(jsonFloat(a.Meta[key])+delta, decimals)
+	a.stateMu.Unlock()
+}
+
+// MetaSnapshot returns a cloned copy of Agent.Meta safe for concurrent UI/HTTP reads.
+func (a *Agent) MetaSnapshot() map[string]any {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return CloneMap(a.Meta)
+}
+
+// CfgSnapshot returns a cloned copy of Agent.Cfg safe for concurrent UI/HTTP reads.
+func (a *Agent) CfgSnapshot() map[string]any {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return CloneMap(a.Cfg)
+}
+
+// SetCfg updates a single configuration field safely across concurrent readers/writers.
+func (a *Agent) SetCfg(key string, val any) {
+	a.stateMu.Lock()
+	if a.Cfg == nil {
+		a.Cfg = DefaultConfig()
+	}
+	a.Cfg[key] = val
+	a.stateMu.Unlock()
 }
 
 func (a *Agent) Observe(kind string, data map[string]any) {
@@ -264,7 +328,7 @@ func (a *Agent) Start() (bool, error) {
 	}
 	a.Provider = prov
 	a.LoadPrompt()
-	a.Meta["version"] = Version
+	a.SetMeta("version", Version)
 
 	if resumed {
 		a.RepairToolPairs()
@@ -277,13 +341,15 @@ func (a *Agent) loadState() bool {
 	if raw, err := os.ReadFile(a.MetaPath()); err == nil {
 		var m map[string]any
 		if json.Unmarshal(raw, &m) == nil && m != nil {
+			a.stateMu.Lock()
 			for k, v := range m {
 				a.Meta[k] = v
 			}
+			a.stateMu.Unlock()
 			resumed = true
 		}
 	}
-	a.EditedPending, _ = a.Meta["transcript_edit_pending"].(bool)
+	a.EditedPending, _ = a.MetaValue("transcript_edit_pending").(bool)
 	if raw, err := os.ReadFile(a.TranscriptPath()); err == nil {
 		if items, pErr := ParseTranscriptItems(raw); pErr == nil {
 			a.Items = items
@@ -306,8 +372,11 @@ func (a *Agent) loadConfig() {
 	raw, err := os.ReadFile(a.ConfigPath())
 	if err != nil {
 		if os.IsNotExist(err) {
-			a.Cfg = DefaultConfig()
-			b, _ := MarshalYAML2(a.Cfg)
+			cfg := DefaultConfig()
+			a.stateMu.Lock()
+			a.Cfg = cfg
+			a.stateMu.Unlock()
+			b, _ := MarshalYAML2(cfg)
 			_ = platform.AtomicWriteFile(filepath.Join(a.Root, "config.yaml"), b, 0o600)
 		}
 		return
@@ -333,7 +402,9 @@ func (a *Agent) loadConfig() {
 	if ake, _ := cfg["api_key_env"].(string); ake == "" {
 		cfg["api_key_env"] = nil
 	}
+	a.stateMu.Lock()
 	a.Cfg = cfg
+	a.stateMu.Unlock()
 }
 
 // LoadPrompt loads prompt.md (falling back to embedded prompt.md), expanding {transcript_path}, {image_part}, and shell tool name.
@@ -379,8 +450,13 @@ func (a *Agent) LoadPrompt() {
 
 func (a *Agent) SaveMeta() {
 	_ = platform.EnsurePrivateDir(a.StateDir)
-	a.Meta["elapsed_s"] = roundTo(float64(time.Now().UnixMilli())/1000.0-a.metaFloat("t0"), 1)
+	a.stateMu.Lock()
+	if a.Meta == nil {
+		a.Meta = defaultMeta()
+	}
+	a.Meta["elapsed_s"] = roundTo(float64(time.Now().UnixMilli())/1000.0-jsonFloat(a.Meta["t0"]), 1)
 	b, _ := json.MarshalIndent(a.Meta, "", " ")
+	a.stateMu.Unlock()
 	_ = platform.AtomicWriteFile(a.MetaPath(), append(b, '\n'), 0o600)
 }
 
@@ -391,7 +467,7 @@ func (a *Agent) SaveTranscript(good bool) {
 	if changed {
 		a.Items = captured
 	}
-	a.Meta["transcript_edit_pending"] = a.EditedPending
+	a.SetMeta("transcript_edit_pending", a.EditedPending)
 	raw, err := MarshalTranscript(a.Items)
 	if err != nil {
 		return
@@ -399,7 +475,7 @@ func (a *Agent) SaveTranscript(good bool) {
 	_ = platform.AtomicWriteFile(a.TranscriptPath(), raw, 0o600)
 	a.TranscriptSHA = sha256Hex(raw)
 	a.SavedLen = len(a.Items)
-	a.Meta["transcript_sha"] = a.TranscriptSHA
+	a.SetMeta("transcript_sha", a.TranscriptSHA)
 	if good && !a.EditedPending {
 		_ = platform.AtomicWriteFile(a.LastGoodPath(), raw, 0o600)
 	}
@@ -452,7 +528,7 @@ func (a *Agent) LoadTranscriptIfEdited(when string) {
 	a.Trace.RecordEdit(a.metaInt("turn"), when, oldItems, merged)
 	a.Items = merged
 	a.EditedPending = true
-	a.Meta["transcript_edits"] = a.metaInt("transcript_edits") + 1
+	a.addMetaInt("transcript_edits", 1)
 	a.TranscriptSHA = curSHA
 
 	beforeTok := EstimateItemsTokens(oldItems)
@@ -550,8 +626,10 @@ func (a *Agent) Run(ctx context.Context) (int, error) {
 }
 
 func (a *Agent) finish(status, summary string) {
+	a.stateMu.Lock()
 	a.Meta["status"] = status
 	a.Meta["finish_summary"] = summary
+	a.stateMu.Unlock()
 	a.SaveMeta()
 	_ = platform.EnsurePrivateDir(a.LogDir)
 	_ = platform.AtomicWriteFile(filepath.Join(a.LogDir, "result.md"), []byte(fmt.Sprintf("# %s\n\n%s\n", status, summary)), 0o600)
@@ -584,7 +662,7 @@ func (a *Agent) Submit(ctx context.Context, text string, images []map[string]any
 	parts = append(parts, images...)
 	a.Items = append(a.Items, a.Provider.UserMessage(parts))
 	a.Journal("user", map[string]any{"text": text, "images": len(images)})
-	a.Meta["status"] = "running"
+	a.SetMeta("status", "running")
 	a.SaveTranscript(true)
 
 	status, summary := a.RunTurn(ctx, true)
@@ -596,6 +674,7 @@ func (a *Agent) Submit(ctx context.Context, text string, images []map[string]any
 		}
 		return status, summary, ErrCancelled
 	}
+	a.stateMu.Lock()
 	if status == "replied" || status == "done" {
 		a.Meta["status"] = "idle"
 		a.Meta["finish_summary"] = nil
@@ -603,6 +682,7 @@ func (a *Agent) Submit(ctx context.Context, text string, images []map[string]any
 		a.Meta["status"] = status
 		a.Meta["finish_summary"] = summary
 	}
+	a.stateMu.Unlock()
 	if status == "error" {
 		a.Journal("turn_end", map[string]any{"status": status, "summary": summary})
 	}
@@ -640,11 +720,13 @@ func (a *Agent) SwitchAPI(model, providerName string, settings map[string]any) e
 	a.Items = ConvertTranscript(a.Items, oldProv, nextProv.Name())
 	_ = a.Provider.Close()
 	a.Provider = nextProv
+	a.stateMu.Lock()
 	a.Cfg["provider"] = providerName
 	a.Cfg["model"] = model
 	for k, v := range settings {
 		a.Cfg[k] = v
 	}
+	a.stateMu.Unlock()
 	a.LoadPrompt()
 	a.RequestEnds = nil
 	a.EditedPending = false
@@ -697,7 +779,7 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 			a.Observe("delivered", map[string]any{"text": pm.Text, "images": pm.Images})
 		}
 
-		a.Meta["turn"] = a.metaInt("turn") + 1
+		a.addMetaInt("turn", 1)
 		if !overflowCompacted {
 			a.CompactContext(ctx, false)
 			if maxCost := CfgFloat(a.Cfg, "max_cost_usd", 0); maxCost > 0 && a.metaFloat("cost_usd") >= maxCost {
@@ -810,7 +892,7 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 		overflowCompacted = false
 		if checkpoint != nil {
 			checkpoint["tokens"] = a.metaInt("last_context_tokens")
-			a.Meta["compaction_usage"] = checkpoint
+			a.SetMeta("compaction_usage", checkpoint)
 		}
 
 		if resp.Refusal != nil {
@@ -883,7 +965,7 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 					invalidMsg = errMsg
 				}
 			}
-			a.Meta["tool_calls"] = a.metaInt("tool_calls") + 1
+			a.addMetaInt("tool_calls", 1)
 			a.Journal("tool_call", map[string]any{"tool": call.Name, "args": args})
 			var outPathPtr any
 			if (call.Name == "bash" || call.Name == a.Shell.ToolName) && invalidMsg == "" {
@@ -1083,7 +1165,7 @@ func (a *Agent) runShellTool(ctx context.Context, args map[string]any, k int) (s
 	} else {
 		outText += fmt.Sprintf("\n[exit %d, %.1fs]", exitCode, dur)
 	}
-	a.Meta["bash_calls"] = a.metaInt("bash_calls") + 1
+	a.addMetaInt("bash_calls", 1)
 	a.Journal("tool_result", map[string]any{
 		"tool":       a.Shell.ToolName,
 		"output":     outText,
@@ -1145,7 +1227,7 @@ func (a *Agent) callModel(ctx context.Context) (*Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	a.Meta["auth"] = cred.Kind
+	a.SetMeta("auth", cred.Kind)
 
 	refreshed401 := false
 	unreadable := 0
@@ -1157,8 +1239,8 @@ func (a *Agent) callModel(ctx context.Context) (*Response, error) {
 		if budgetS > 0 && waited+waitS > budgetS {
 			return fmt.Errorf("retry budget %.1fs exceeded (%s)", budgetS, reason)
 		}
-		a.Meta["throttle_waits"] = a.metaInt("throttle_waits") + 1
-		a.Meta["throttle_wait_s"] = roundTo(a.metaFloat("throttle_wait_s")+waitS, 2)
+		a.addMetaInt("throttle_waits", 1)
+		a.addMetaFloat("throttle_wait_s", waitS, 2)
 		waited += waitS
 		a.Observe("retry", map[string]any{
 			"reason":              reason,
@@ -1193,10 +1275,10 @@ func (a *Agent) callModel(ctx context.Context) (*Response, error) {
 			a.mu.Lock()
 			a.responseStarted = false
 			a.mu.Unlock()
-			a.Meta["model_calls"] = a.metaInt("model_calls") + 1
+			a.addMetaInt("model_calls", 1)
 			callStart := time.Now()
 			resp, sendErr = a.Provider.Send(ctx, a, cred)
-			a.Meta["model_latency_s"] = roundTo(a.metaFloat("model_latency_s")+time.Since(callStart).Seconds(), 1)
+			a.addMetaFloat("model_latency_s", time.Since(callStart).Seconds(), 1)
 			if sendErr == nil {
 				return resp, nil
 			}
@@ -1338,14 +1420,8 @@ func (a *Agent) UpdateRequestEnds(count int) {
 
 func (a *Agent) Account(resp *Response) {
 	u := resp.Usage
-	a.Meta["input_tokens"] = a.metaInt("input_tokens") + u.InputTokens
-	a.Meta["cached_tokens"] = a.metaInt("cached_tokens") + u.CachedTokens
-	a.Meta["cache_write_tokens"] = a.metaInt("cache_write_tokens") + u.CacheWriteTokens
-	a.Meta["output_tokens"] = a.metaInt("output_tokens") + u.OutputTokens
-	a.Meta["reasoning_tokens"] = a.metaInt("reasoning_tokens") + u.ReasoningTokens
-	a.Meta["last_context_tokens"] = u.InputTokens + u.OutputTokens
-
-	model := CfgString(a.Cfg, "model", "")
+	cfg := a.CfgSnapshot()
+	model := CfgString(cfg, "model", "")
 	var catTier *PriceTier
 	if a.CatalogLookup != nil {
 		catTier = a.CatalogLookup(model)
@@ -1360,16 +1436,26 @@ func (a *Agent) Account(resp *Response) {
 			}
 		}
 	}
-	cost, known := CalculateCost(model, a.Cfg, catTier, u.InputTokens, u.CachedTokens, u.CacheWriteTokens, u.OutputTokens, u.CostUSD)
+	cost, known := CalculateCost(model, cfg, catTier, u.InputTokens, u.CachedTokens, u.CacheWriteTokens, u.OutputTokens, u.CostUSD)
+
+	a.stateMu.Lock()
+	a.Meta["input_tokens"] = int(jsonFloat(a.Meta["input_tokens"])) + u.InputTokens
+	a.Meta["cached_tokens"] = int(jsonFloat(a.Meta["cached_tokens"])) + u.CachedTokens
+	a.Meta["cache_write_tokens"] = int(jsonFloat(a.Meta["cache_write_tokens"])) + u.CacheWriteTokens
+	a.Meta["output_tokens"] = int(jsonFloat(a.Meta["output_tokens"])) + u.OutputTokens
+	a.Meta["reasoning_tokens"] = int(jsonFloat(a.Meta["reasoning_tokens"])) + u.ReasoningTokens
+	a.Meta["last_context_tokens"] = u.InputTokens + u.OutputTokens
 	if known {
-		a.Meta["cost_usd"] = roundTo(a.metaFloat("cost_usd")+cost, 6)
+		a.Meta["cost_usd"] = roundTo(jsonFloat(a.Meta["cost_usd"])+cost, 6)
 	} else {
 		a.Meta["cost_known"] = false
 	}
+	a.stateMu.Unlock()
 }
 
 func (a *Agent) StatusLine() string {
-	used := a.metaInt("last_context_tokens")
+	meta := a.MetaSnapshot()
+	used := int(jsonFloat(meta["last_context_tokens"]))
 	if a.Provider != nil && a.Provider.Name() == ProviderCopilot && a.ContextEst != nil {
 		used = *a.ContextEst
 	}
@@ -1379,18 +1465,18 @@ func (a *Agent) StatusLine() string {
 		cwPart = " / " + formatIntCommas(cw)
 	}
 	costPart := ""
-	if known, ok := a.Meta["cost_known"].(bool); !ok || known {
-		costPart = fmt.Sprintf(" | $%.2f", a.metaFloat("cost_usd"))
+	if known, ok := meta["cost_known"].(bool); !ok || known {
+		costPart = fmt.Sprintf(" | $%.2f", jsonFloat(meta["cost_usd"]))
 	}
-	mins := (float64(time.Now().UnixMilli())/1000.0 - a.metaFloat("t0")) / 60.0
+	mins := (float64(time.Now().UnixMilli())/1000.0 - jsonFloat(meta["t0"])) / 60.0
 	return fmt.Sprintf(
 		"[harness] turn %d | context %s%s tokens | total in %s (cached %s) out %s%s | %.1f min elapsed",
-		a.metaInt("turn"),
+		int(jsonFloat(meta["turn"])),
 		formatIntCommas(used),
 		cwPart,
-		formatIntCommas(a.metaInt("input_tokens")),
-		formatIntCommas(a.metaInt("cached_tokens")),
-		formatIntCommas(a.metaInt("output_tokens")),
+		formatIntCommas(int(jsonFloat(meta["input_tokens"]))),
+		formatIntCommas(int(jsonFloat(meta["cached_tokens"]))),
+		formatIntCommas(int(jsonFloat(meta["output_tokens"]))),
 		costPart,
 		mins,
 	)
@@ -1431,7 +1517,7 @@ func (a *Agent) Interrupted() {
 	}
 	a.Notes = append(a.Notes, "[harness] the user interrupted your previous turn.")
 	a.Journal("interrupt", map[string]any{})
-	a.Meta["status"] = "idle"
+	a.SetMeta("status", "idle")
 	a.ResetCancel()
 	a.SaveTranscript(true)
 	a.SaveMeta()

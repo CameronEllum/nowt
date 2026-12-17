@@ -3,6 +3,7 @@ package tui
 import (
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -471,5 +472,44 @@ func TestBracketedPasteAndSlashCompletionCaching(t *testing.T) {
 	m.Update(tea.PasteMsg{Content: "sk-test-123\r\n"})
 	if m.Modal.Input != "sk-test-123" {
 		t.Fatalf("expected secret modal paste stripped of newlines, got %q", m.Modal.Input)
+	}
+}
+
+func TestConcurrentFooterAndMetaAccess(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["model"] = "deepseek-v4.1-flash"
+	ag.Cfg["context_window"] = 100000
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	m.Width, m.Height = 100, 30
+	m.Doc.Reflow(m.Width)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			ag.SetMeta("turn", i)
+			ag.Account(&fhruntime.Response{
+				Usage: fhruntime.Usage{InputTokens: 10000, OutputTokens: 5000},
+			})
+			ag.SetCfg("reasoning_effort", "high")
+			ag.SaveMeta()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			_ = m.renderFooter()
+			_, _, _, _ = m.layoutChrome()
+			m.showStatus()
+			m.showUsage()
+		}
+	}()
+	wg.Wait()
+
+	footer := xansi.Strip(m.renderFooter())
+	if strings.Contains(footer, "  0%") {
+		t.Fatalf("expected non-zero context percentage in footer after Account(), got %q", footer)
 	}
 }

@@ -244,7 +244,7 @@ func (p *ResponsesProvider) buildRequestBody(agent *Agent, cred ResolvedCred) ma
 		body["service_tier"] = tier
 	}
 	if CfgBool(agent.Cfg, "prompt_cache_key", true) {
-		if sid, _ := agent.Meta["session_id"].(string); sid != "" {
+		if sid, _ := agent.MetaValue("session_id").(string); sid != "" {
 			body["prompt_cache_key"] = sid
 		}
 	}
@@ -291,7 +291,7 @@ func (p *ResponsesProvider) sendHTTP(ctx context.Context, agent *Agent, cred Res
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", agent.UserAgent)
 	if CfgBool(agent.Cfg, "prompt_cache_key", true) {
-		if sid, _ := agent.Meta["session_id"].(string); sid != "" {
+		if sid, _ := agent.MetaValue("session_id").(string); sid != "" {
 			req.Header.Set("session_id", sid)
 		}
 	}
@@ -439,7 +439,7 @@ func (p *ResponsesProvider) sendWS(ctx context.Context, agent *Agent, cred Resol
 	hdr := http.Header{}
 	hdr.Set("User-Agent", agent.UserAgent)
 	if CfgBool(agent.Cfg, "prompt_cache_key", true) {
-		if sid, _ := agent.Meta["session_id"].(string); sid != "" {
+		if sid, _ := agent.MetaValue("session_id").(string); sid != "" {
 			hdr.Set("session_id", sid)
 		}
 	}

@@ -1381,8 +1381,9 @@ func cosWave(secs, period float64) float64 {
 
 func (m *Model) renderFooter() string {
 	p := m.Palette
-	model := fhruntime.CfgString(m.Agent.Cfg, "model", "")
-	eff := fhruntime.CfgString(m.Agent.Cfg, "reasoning_effort", "")
+	cfg := m.Agent.CfgSnapshot()
+	model := fhruntime.CfgString(cfg, "model", "")
+	eff := fhruntime.CfgString(cfg, "reasoning_effort", "")
 	left := " " + StyleFG(p.Dim).Render(model)
 	if eff != "" {
 		left += StyleFG(p.Rule).Render(" · ") + StyleFG(p.Dim).Render(eff)
@@ -1394,8 +1395,8 @@ func (m *Model) renderFooter() string {
 		left += StyleFG(p.Rule).Render(" · ") + StyleFG(p.OK).Render(m.CopyToast)
 	}
 
-	used := jsonFloat(m.Agent.Meta["last_input_tokens"])
-	win := float64(m.contextWindowFor(model))
+	used := jsonFloat(m.Agent.MetaValue("last_context_tokens"))
+	win := float64(m.contextWindowFor(cfg, model))
 	level := 0.0
 	if win > 0 {
 		level = used / win
@@ -1543,8 +1544,8 @@ func (m *Model) clampScroll() {
 	}
 }
 
-func (m *Model) contextWindowFor(model string) int {
-	if def := fhruntime.CfgInt(m.Agent.Cfg, "context_window", 0); def > 0 {
+func (m *Model) contextWindowFor(cfg map[string]any, model string) int {
+	if def := fhruntime.CfgInt(cfg, "context_window", 0); def > 0 {
 		return def
 	}
 	if model != m.cachedCtxModel {

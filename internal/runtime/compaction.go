@@ -75,7 +75,7 @@ func EffectiveThreshold(cfg map[string]any, model, provider string, contextWindo
 
 // EstimateContextTokens estimates total tokens of prompt + tools + items, using compaction_usage checkpoint when valid.
 func EstimateContextTokens(agent *Agent) int {
-	if cu, ok := agent.Meta["compaction_usage"].(map[string]any); ok {
+	if cu, ok := agent.MetaValue("compaction_usage").(map[string]any); ok {
 		if fp, _ := cu["fingerprint"].(string); fp == agent.requestFingerprint() {
 			cnt := int(jsonFloat(cu["items"]))
 			tok := int(jsonFloat(cu["tokens"]))
@@ -407,7 +407,7 @@ func (a *Agent) runSummaryCall(ctx context.Context, userText string, contextWind
 		}
 	}
 
-	subCfg := CloneMap(a.Cfg)
+	subCfg := a.CfgSnapshot()
 	subCfg["mid_turn_steering"] = "off"
 	subCfg["max_output_tokens"] = maxOut
 	subCfg["stream"] = false
@@ -420,7 +420,7 @@ func (a *Agent) runSummaryCall(ctx context.Context, userText string, contextWind
 	sub := &Agent{
 		Root:      a.Root,
 		Cfg:       subCfg,
-		Meta:      map[string]any{"turn": a.metaInt("turn"), "session_id": a.Meta["session_id"]},
+		Meta:      map[string]any{"turn": a.metaInt("turn"), "session_id": a.MetaValue("session_id")},
 		Prompt:    CompactionSystem,
 		Tools:     []map[string]any{},
 		Items:     []json.RawMessage{a.Provider.UserMessage([]map[string]any{{"type": "input_text", "text": userText}})},
