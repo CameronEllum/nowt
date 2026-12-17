@@ -58,9 +58,11 @@ var BuiltinSlashCommands = []SlashCommandSpec{
 	{Name: "math", Description: "Configure LaTeX math mode (auto/unicode/sixel/kitty)", BusyOK: true},
 	{Name: "vim", Description: "Toggle Vi composer keybindings", BusyOK: true},
 	{Name: "mouse", Description: "Toggle mouse wheel & drag selection capture", BusyOK: true},
-	{Name: "sound", Description: "Toggle audio notification or set volume (on/off/0-100)", BusyOK: true},
+	{Name: "sound", Description: "Audio notify: on/off, 0-100 volume, style (still/settle/tap)", BusyOK: true},
 	{Name: "steer", Description: "Switch busy mode to steer mid-turn (or /steer <msg>)", BusyOK: true},
 	{Name: "queue", Description: "Switch busy mode to queue after turn (or clear / <msg>)", BusyOK: true},
+	{Name: "plan", Description: "Enter/configure read-only Plan Mode (/plan open | path [file])", BusyOK: true},
+	{Name: "build", Description: "Switch from Plan Mode back to Build Mode", BusyOK: true},
 	{Name: "help", Description: "Show keyboard shortcuts & slash commands", BusyOK: true},
 	{Name: "quit", Description: "Exit Nowt", BusyOK: true},
 }
@@ -183,48 +185,90 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		return m.showToast("Mouse capture disabled", true, 2*time.Second)
 
 	case "sound":
-		arg := strings.ToLower(strings.TrimSpace(args))
-		argNum := strings.TrimSuffix(arg, "%")
-		next := !m.NotifySound
-		volChanged := false
-		switch arg {
-		case "":
-		case "on", "true", "enable", "enabled":
-			next = true
-		case "off", "false", "disable", "disabled":
-			next = false
-		default:
-			if v, err := strconv.Atoi(argNum); err == nil && v >= 0 && v <= 100 {
-				if v == 0 {
-					next = false
-				} else {
-					m.NotifySoundVolume = v
-					_ = session.SaveSetting("notify_sound_volume", v)
-					m.Agent.SetCfg("notify_sound_volume", v)
-					session.SaveSessionSetting(m.Agent.CfgSnapshot(), "notify_sound_volume", v)
-					next = true
-					volChanged = true
-				}
-				break
+		fields := strings.Fields(strings.ToLower(strings.TrimSpace(args)))
+		if len(fields) == 0 {
+			m.NotifySound = !m.NotifySound
+			_ = session.SaveSetting("notify_sound", m.NotifySound)
+			m.Agent.SetCfg("notify_sound", m.NotifySound)
+			session.SaveSessionSetting(m.Agent.CfgSnapshot(), "notify_sound", m.NotifySound)
+			if m.NotifySound {
+				m.playNotifySound(true)
+				return m.showToast(fmt.Sprintf("Audio: %s (%d%%)", platform.NormalizeNotifySoundStyle(m.NotifySoundStyle), normalizeSoundVolume(m.NotifySoundVolume)), true, 2*time.Second)
 			}
+			return m.showToast("Audio notifications disabled", true, 2*time.Second)
+		}
+
+		nextEnabled := m.NotifySound
+		hasExplicitEnable := false
+		nextVol := normalizeSoundVolume(m.NotifySoundVolume)
+		volChanged := false
+		nextStyle := platform.NormalizeNotifySoundStyle(m.NotifySoundStyle)
+		styleChanged := false
+		invalid := false
+
+		for _, tok := range fields {
+			tokNum := strings.TrimSuffix(tok, "%")
+			switch {
+			case tok == "on" || tok == "true" || tok == "enable" || tok == "enabled":
+				nextEnabled = true
+				hasExplicitEnable = true
+			case tok == "off" || tok == "false" || tok == "disable" || tok == "disabled":
+				nextEnabled = false
+				hasExplicitEnable = true
+			case platform.IsValidNotifySoundStyle(tok):
+				nextStyle = platform.NormalizeNotifySoundStyle(tok)
+				styleChanged = true
+				if !hasExplicitEnable {
+					nextEnabled = true
+				}
+			default:
+				if v, err := strconv.Atoi(tokNum); err == nil && v >= 0 && v <= 100 {
+					if v == 0 {
+						nextEnabled = false
+						hasExplicitEnable = true
+					} else {
+						nextVol = v
+						volChanged = true
+						if !hasExplicitEnable {
+							nextEnabled = true
+						}
+					}
+					continue
+				}
+				invalid = true
+			}
+		}
+
+		if invalid {
 			state := "off"
 			if m.NotifySound {
 				state = "on"
 			}
-			m.Doc.AppendNotice(fmt.Sprintf("Audio notifications: %s (volume %d%%). Usage: /sound [on|off|0-100]", state, normalizeSoundVolume(m.NotifySoundVolume)), false)
+			m.Doc.AppendNotice(fmt.Sprintf("Audio notifications: %s · style=%s · volume=%d%%\nStyles: still (single warm tone), settle (soft E4→C4 fall), tap (soft wood tap)\nUsage: /sound [on|off|still|settle|tap|0-100]", state, platform.NormalizeNotifySoundStyle(m.NotifySoundStyle), normalizeSoundVolume(m.NotifySoundVolume)), false)
 			m.followBottom()
 			return nil
 		}
-		m.NotifySound = next
+
+		if volChanged {
+			m.NotifySoundVolume = nextVol
+			_ = session.SaveSetting("notify_sound_volume", nextVol)
+			m.Agent.SetCfg("notify_sound_volume", nextVol)
+			session.SaveSessionSetting(m.Agent.CfgSnapshot(), "notify_sound_volume", nextVol)
+		}
+		if styleChanged {
+			m.NotifySoundStyle = nextStyle
+			_ = session.SaveSetting("notify_sound_style", nextStyle)
+			m.Agent.SetCfg("notify_sound_style", nextStyle)
+			session.SaveSessionSetting(m.Agent.CfgSnapshot(), "notify_sound_style", nextStyle)
+		}
+		m.NotifySound = nextEnabled
 		_ = session.SaveSetting("notify_sound", m.NotifySound)
 		m.Agent.SetCfg("notify_sound", m.NotifySound)
 		session.SaveSessionSetting(m.Agent.CfgSnapshot(), "notify_sound", m.NotifySound)
+
 		if m.NotifySound {
 			m.playNotifySound(true)
-			if volChanged {
-				return m.showToast(fmt.Sprintf("Audio notifications: %d%%", normalizeSoundVolume(m.NotifySoundVolume)), true, 2*time.Second)
-			}
-			return m.showToast(fmt.Sprintf("Audio notifications enabled (%d%%)", normalizeSoundVolume(m.NotifySoundVolume)), true, 2*time.Second)
+			return m.showToast(fmt.Sprintf("Audio: %s (%d%%)", platform.NormalizeNotifySoundStyle(m.NotifySoundStyle), normalizeSoundVolume(m.NotifySoundVolume)), true, 2*time.Second)
 		}
 		return m.showToast("Audio notifications disabled", true, 2*time.Second)
 
@@ -255,6 +299,58 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 			return m.queuePrompt(msgText, nil)
 		}
 		return m.submitMessage(msgText, nil)
+
+	case "plan":
+		sub := strings.TrimSpace(args)
+		low := strings.ToLower(sub)
+		switch {
+		case low == "":
+			if m.PlanMode {
+				return m.showToast("Plan mode ("+filepath.Base(m.Agent.PlanFilePath())+")", true, 2*time.Second)
+			}
+			return m.setPlanMode(true, "")
+		case low == "on":
+			return m.setPlanMode(true, "")
+		case low == "off":
+			return m.setPlanMode(false, "")
+		case low == "open" || low == "edit":
+			p := m.Agent.PlanFilePath()
+			if _, err := os.Stat(p); os.IsNotExist(err) {
+				_ = os.MkdirAll(filepath.Dir(p), 0o755)
+				_ = os.WriteFile(p, []byte("# Plan\n"), 0o600)
+			}
+			argv := platform.ResolveTerminalEditor(p, false)
+			if len(argv) == 0 {
+				m.Doc.AppendNotice("Plan file: "+p, true)
+				m.followBottom()
+				return nil
+			}
+			cmd := exec.Command(argv[0], argv[1:]...)
+			return tea.ExecProcess(cmd, func(err error) tea.Msg {
+				return editorDoneMsg{Err: err, Label: filepath.Base(p)}
+			})
+		case low == "path":
+			m.Doc.AppendNotice("Plan file: "+m.Agent.PlanFilePath(), true)
+			m.followBottom()
+			return nil
+		case strings.HasPrefix(low, "path "):
+			target := strings.TrimSpace(sub[len("path "):])
+			if target == "" {
+				m.Doc.AppendNotice("Usage: /plan path <file>", false)
+				m.followBottom()
+				return nil
+			}
+			m.Agent.SetCfg("plan_file", target)
+			_ = m.Agent.SaveConfig()
+			return m.showToast("Plan file: "+m.Agent.PlanFilePath(), true, 2500*time.Millisecond)
+		default:
+			m.Doc.AppendNotice("Usage: /plan [off|open|path [file]]", false)
+			m.followBottom()
+			return nil
+		}
+
+	case "build":
+		return m.setPlanMode(false, "")
 
 	case "width":
 		arg := strings.ToLower(strings.TrimSpace(args))
@@ -455,7 +551,7 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		m.slashCompsValid = false
 		sks := session.DiscoverSkills(m.CWD, trusted)
 		if len(sks) == 0 {
-			m.Doc.AppendNotice("No skills found in ~/.nowt/skills or workspace .agents/skills/.nowt/skills.", false)
+			m.Doc.AppendNotice("No skills found in ~/.agents/skills, ~/.nowt/skills, or workspace .agents/skills/.nowt/skills.", false)
 		} else {
 			var lines []string
 			for _, sk := range sks {
@@ -1375,8 +1471,11 @@ func (m *Model) switchSession(sessDir string) tea.Cmd {
 	m.MaxLineWidth = maxLineW
 	m.NotifySound = fhruntime.CfgBool(ag.Cfg, "notify_sound", false)
 	m.NotifySoundVolume = normalizeSoundVolume(fhruntime.CfgInt(ag.Cfg, "notify_sound_volume", platform.DefaultNotifySoundVolume))
+	m.NotifySoundStyle = platform.NormalizeNotifySoundStyle(fhruntime.CfgString(ag.Cfg, "notify_sound_style", platform.DefaultNotifySoundStyle))
 	m.BusyMode = normalizeBusyMode(fhruntime.CfgString(ag.Cfg, "busy_submit_mode", "queue"))
+	m.PlanMode = ag.PlanMode()
 	m.QueuedPrompts = nil
+	m.acquireTUILock(sessDir)
 	cmdLvl := m.Doc.CommandLevel
 	m.Doc = NewLogDocument(m.Palette, m.docWidth())
 	m.syncDocWidths(false)

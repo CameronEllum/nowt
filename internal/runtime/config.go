@@ -9,8 +9,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+var Version = "0.1.5"
+
 const (
-	Version             = "0.1.5"
 	LongContextAbove    = 272_000
 	DefaultBashTimeout  = 120
 	DefaultMaxChars     = 40_000
@@ -113,7 +114,10 @@ func DefaultConfig() map[string]any {
 		"progress_updates":             false,
 		"notify_sound":                 false,
 		"notify_sound_volume":          50,
+		"notify_sound_style":           "still",
 		"busy_submit_mode":             "queue",
+		"plan_mode":                    false,
+		"plan_file":                    "",
 		"mid_turn_steering":            "auto",
 		"request_max_retries":          4,
 		"stream_max_retries":           5,

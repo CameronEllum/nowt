@@ -20,35 +20,39 @@ var (
 	winmmDLL       = syscall.NewLazyDLL("winmm.dll")
 	procPlaySoundW = winmmDLL.NewProc("PlaySoundW")
 
-	notifyPlayMu    sync.Mutex
-	notifyCachedVol = -1
-	notifyOkWav     []byte
-	notifyErrWav    []byte
+	notifyPlayMu      sync.Mutex
+	notifyCachedVol   = -1
+	notifyCachedStyle string
+	notifyCachedWav   []byte
 )
 
-// PlayNotifySound plays a subtle OS notification chime at the default volume.
+// PlayNotifySound plays a calm notification chime at default style and volume.
 func PlayNotifySound(ok bool) {
-	PlayNotifySoundWithVolume(ok, DefaultNotifySoundVolume)
+	PlayNotifySoundStyled(DefaultNotifySoundStyle, DefaultNotifySoundVolume)
 }
 
-// PlayNotifySoundWithVolume plays a subtle PCM chime scaled to volume (0..100) via winmm PlaySoundW.
+// PlayNotifySoundWithVolume plays a calm notification chime at default style scaled by volume (0..100).
 func PlayNotifySoundWithVolume(ok bool, volume int) {
+	PlayNotifySoundStyled(DefaultNotifySoundStyle, volume)
+}
+
+// PlayNotifySoundStyled plays a calm synthesized PCM chime for style ("still", "settle", or "tap")
+// scaled to volume (0..100) via winmm PlaySoundW (or BEL over SSH).
+func PlayNotifySoundStyled(style string, volume int) {
 	vol := ClampNotifyVolume(volume)
 	if vol == 0 {
 		return
 	}
+	st := NormalizeNotifySoundStyle(style)
 	if os.Getenv("SSH_CONNECTION") == "" && os.Getenv("SSH_TTY") == "" {
 		if procPlaySoundW.Find() == nil {
 			notifyPlayMu.Lock()
-			if notifyCachedVol != vol {
-				notifyOkWav = buildSoftChimeWAVWithVolume(true, vol)
-				notifyErrWav = buildSoftChimeWAVWithVolume(false, vol)
+			if notifyCachedVol != vol || notifyCachedStyle != st {
+				notifyCachedWav = buildNotifyChimeWAV(st, vol)
 				notifyCachedVol = vol
+				notifyCachedStyle = st
 			}
-			wav := notifyOkWav
-			if !ok {
-				wav = notifyErrWav
-			}
+			wav := notifyCachedWav
 			var r uintptr
 			if len(wav) > 0 {
 				r, _, _ = procPlaySoundW.Call(

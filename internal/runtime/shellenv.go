@@ -11,7 +11,7 @@ var coreEnvPOSIX = map[string]bool{
 	"HOME": true, "LANG": true, "LC_ALL": true, "LC_CTYPE": true,
 	"LOGNAME": true, "PATH": true, "SHELL": true, "TERM": true,
 	"TMPDIR": true, "USER": true, "TZ": true,
-	"NOWT_HOME": true, "NOWT_SESSION": true,
+	"NOWT_HOME": true, "NOWT_SESSION": true, "NOWT_PLAN_FILE": true,
 }
 
 var coreEnvWindows = map[string]bool{

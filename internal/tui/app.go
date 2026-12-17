@@ -130,8 +130,10 @@ type Model struct {
 	MouseEnabled      bool
 	NotifySound       bool
 	NotifySoundVolume int
+	NotifySoundStyle  string
 	BusyMode          string
-	QueuedPrompts []queuedPrompt
+	PlanMode          bool
+	QueuedPrompts     []queuedPrompt
 	BarKind       string
 	MaxLineWidth  int
 	ShowAllModels bool
@@ -164,7 +166,9 @@ type Model struct {
 	cachedNiceModel   string
 	cachedProvName    string
 	gitBranch         string
-	soundPlayer       func(ok bool, volume int)
+	soundPlayer       func(ok bool, volume int, style string)
+	lastTermState     xansi.ProgramState
+	tuiLock           *platform.FileLock
 }
 
 func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
@@ -196,9 +200,12 @@ func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
 		MouseEnabled:      mouse,
 		NotifySound:       fhruntime.CfgBool(cfg, "notify_sound", false),
 		NotifySoundVolume: normalizeSoundVolume(fhruntime.CfgInt(cfg, "notify_sound_volume", platform.DefaultNotifySoundVolume)),
+		NotifySoundStyle:  platform.NormalizeNotifySoundStyle(fhruntime.CfgString(cfg, "notify_sound_style", platform.DefaultNotifySoundStyle)),
 		BusyMode:          normalizeBusyMode(fhruntime.CfgString(cfg, "busy_submit_mode", "queue")),
-		BarKind:      barKind,
-		MaxLineWidth: maxLineW,
+		PlanMode:          ag.PlanMode(),
+		BarKind:           barKind,
+		MaxLineWidth:      maxLineW,
+		lastTermState:     tea.ProgramStateIdle,
 	}
 	m.syncDocWidths(false)
 	m.Doc.MathMode = fhruntime.CfgString(cfg, "math_mode", "auto")
@@ -440,6 +447,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if !ok && len(m.QueuedPrompts) > 0 {
 			m.Doc.AppendNotice(fmt.Sprintf("Paused %d queued prompt(s) (/queue clear to drop).", len(m.QueuedPrompts)), false)
 		}
+		switch {
+		case msg.Status == "interrupted":
+			m.lastTermState = tea.ProgramStateIdle
+		case ok:
+			m.lastTermState = tea.ProgramStateDone
+		default:
+			m.lastTermState = tea.ProgramStateError
+		}
 		if m.NotifySound && msg.Status != "interrupted" {
 			m.playNotifySound(ok)
 		}
@@ -656,11 +671,12 @@ func normalizeSoundVolume(vol int) int {
 
 func (m *Model) playNotifySound(ok bool) {
 	vol := normalizeSoundVolume(m.NotifySoundVolume)
+	style := platform.NormalizeNotifySoundStyle(m.NotifySoundStyle)
 	if m.soundPlayer != nil {
-		m.soundPlayer(ok, vol)
+		m.soundPlayer(ok, vol, style)
 		return
 	}
-	go platform.PlayNotifySoundWithVolume(ok, vol)
+	go platform.PlayNotifySoundStyled(style, vol)
 }
 
 func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
@@ -1003,6 +1019,9 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "alt+s":
 		return m, m.toggleBusyMode()
+
+	case "shift+tab":
+		return m, m.togglePlanMode()
 
 	case "alt+up":
 		offs := m.Doc.UserBandOffsets()
@@ -1416,6 +1435,7 @@ func (m *Model) startTurn(text string, dataParts []map[string]any) tea.Cmd {
 	m.Busy = true
 	m.TurnStart = time.Now()
 	m.Activity = "Thinking"
+	m.lastTermState = tea.ProgramStateWorking
 	m.TurnCount++
 	m.Doc.AppendUserBand(text, m.TurnCount)
 	m.followBottom()
@@ -1463,6 +1483,76 @@ func (m *Model) toggleBusyMode() tea.Cmd {
 		return m.setBusyMode("queue", "Alt+S")
 	}
 	return m.setBusyMode("steer", "Alt+S")
+}
+
+func (m *Model) setPlanMode(on bool, source string) tea.Cmd {
+	m.PlanMode = on
+	m.Agent.SetPlanMode(on)
+	_ = m.Agent.SaveConfig()
+	msg := "Mode: Build"
+	if on {
+		msg = "Mode: Plan (read-only)"
+	}
+	if source != "" {
+		msg += " (" + source + ")"
+	}
+	return m.showToast(msg, true, 2*time.Second)
+}
+
+func (m *Model) togglePlanMode() tea.Cmd {
+	return m.setPlanMode(!m.PlanMode, "Shift+Tab")
+}
+
+func (m *Model) acquireTUILock(sessDir string) {
+	m.releaseTUILock()
+	if strings.TrimSpace(sessDir) == "" {
+		return
+	}
+	if l, err := platform.LockFile(session.TUILockPath(sessDir), false, true); err == nil {
+		m.tuiLock = l
+	}
+}
+
+func (m *Model) releaseTUILock() {
+	if m.tuiLock != nil {
+		_ = m.tuiLock.Unlock()
+		m.tuiLock = nil
+	}
+}
+
+func (m *Model) termTitle() string {
+	if m.Busy {
+		if m.PlanMode {
+			return "● nowt (plan) · working"
+		}
+		return "● nowt · working"
+	}
+	if m.PlanMode {
+		return "nowt · plan"
+	}
+	return "nowt"
+}
+
+func (m *Model) termProgramStatus() *tea.ProgramStatus {
+	st := m.lastTermState
+	if st == "" {
+		st = tea.ProgramStateIdle
+	}
+	msg := ""
+	if m.quitting {
+		if st == tea.ProgramStateWorking {
+			st = tea.ProgramStateIdle
+		}
+	} else if m.Busy {
+		st = tea.ProgramStateWorking
+		msg = m.Activity
+	}
+	return &tea.ProgramStatus{
+		State:   st,
+		App:     "nowt",
+		Title:   m.termTitle(),
+		Message: msg,
+	}
 }
 
 func (m *Model) View() tea.View {
@@ -1526,6 +1616,8 @@ func (m *Model) View() tea.View {
 
 	v := tea.NewView(content)
 	v.AltScreen = true
+	v.WindowTitle = m.termTitle()
+	v.ProgramStatus = m.termProgramStatus()
 	if m.MouseEnabled {
 		v.MouseMode = tea.MouseModeCellMotion
 	} else {
@@ -1687,6 +1779,8 @@ func (m *Model) composerMeta(cfg map[string]any) ComposerMeta {
 	mode := "Nowt"
 	if m.Input.IsShellInput() {
 		mode = "Shell"
+	} else if m.PlanMode {
+		mode = "Plan"
 	}
 	var extras []string
 	if m.BusyMode != "" {
@@ -2095,6 +2189,10 @@ func RunInteractive(opts cli.RunOptions) int {
 			fmt.Fprintln(os.Stderr, "No recent session found in this folder.")
 			return 1
 		}
+		if sessDir != "" && !opts.ContinueExplicit && session.IsActive(sessDir) {
+			// Another Herdr/terminal pane already owns the latest session; start a fresh one cleanly.
+			sessDir = ""
+		}
 	}
 
 	if opts.Fork && sessDir != "" {
@@ -2141,6 +2239,8 @@ func RunInteractive(opts cli.RunOptions) int {
 	defer ag.Cancel()
 
 	m := NewModel(sessDir, cwd, ag)
+	m.acquireTUILock(sessDir)
+	defer m.releaseTUILock()
 	p := tea.NewProgram(m)
 	m.program = p
 	ag.Observer = m.agentObserver()
@@ -2166,6 +2266,14 @@ func RunInteractive(opts cli.RunOptions) int {
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
+	}
+
+	if m.lastTermState == tea.ProgramStateWorking || m.Busy {
+		_, _ = fmt.Fprint(os.Stdout, xansi.SetProgramStatus(xansi.ProgramStatus{
+			State: xansi.ProgramStateIdle,
+			App:   "nowt",
+			Title: "nowt",
+		}))
 	}
 
 	// Preserve the trailing conversation lines outside alt-screen and report the session clearly.

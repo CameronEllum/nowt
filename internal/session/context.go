@@ -25,9 +25,12 @@ type Skill struct {
 	DisableModelInvocation bool   `json:"disable_model_invocation,omitempty"`
 }
 
-// DiscoverSkills searches ~/.nowt/skills and (when project=true) repo/cwd .agents/skills and .nowt/skills.
+// DiscoverSkills searches ~/.agents/skills, ~/.nowt/skills, and (when project=true) repo/cwd .agents/skills and .nowt/skills.
 func DiscoverSkills(cwd string, project bool) []Skill {
 	var roots []string
+	if homeDir, err := os.UserHomeDir(); err == nil && homeDir != "" {
+		roots = append(roots, filepath.Join(homeDir, ".agents", "skills"))
+	}
 	roots = append(roots, filepath.Join(platform.NowtHome(), "skills"))
 	if project && cwd != "" {
 		if gr := GitRoot(cwd); gr != "" && gr != cwd {
@@ -178,6 +181,7 @@ func ContextBlock(cwd string, project bool, mcpNames []string, shellSpec platfor
 	}
 	if len(activeSkills) > 0 {
 		b.WriteString("<skills>\n")
+		b.WriteString("When a task matches a skill below, read its SKILL.md first and follow its instructions:\n")
 		for _, sk := range activeSkills {
 			fmt.Fprintf(&b, "- %s: %s (%s)\n", sk.Name, sk.Description, sk.Path)
 		}

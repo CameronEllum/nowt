@@ -846,17 +846,18 @@ func TestNotifySoundConfigAndCommand(t *testing.T) {
 	if m.NotifySound {
 		t.Fatalf("expected Model.NotifySound default to be false")
 	}
-	if m.NotifySoundVolume != 50 {
-		t.Fatalf("expected Model.NotifySoundVolume default to be 50, got %d", m.NotifySoundVolume)
+	if m.NotifySoundVolume != 50 || m.NotifySoundStyle != "still" {
+		t.Fatalf("expected defaults volume=50 style=still, got %d %q", m.NotifySoundVolume, m.NotifySoundStyle)
 	}
 
 	type soundCall struct {
-		ok  bool
-		vol int
+		ok    bool
+		vol   int
+		style string
 	}
 	var played []soundCall
-	m.soundPlayer = func(ok bool, vol int) {
-		played = append(played, soundCall{ok: ok, vol: vol})
+	m.soundPlayer = func(ok bool, vol int, style string) {
+		played = append(played, soundCall{ok: ok, vol: vol, style: style})
 	}
 
 	// Interrupted turns must never ring, even when enabled later.
@@ -869,11 +870,11 @@ func TestNotifySoundConfigAndCommand(t *testing.T) {
 	// Completed turn plays ok=true; error turn plays ok=false.
 	m.Update(turnDoneMsg{Status: "replied", Summary: "done"})
 	m.Update(turnDoneMsg{Status: "error", Summary: "boom"})
-	if len(played) != 2 || !played[0].ok || played[1].ok || played[0].vol != 50 {
+	if len(played) != 2 || !played[0].ok || played[1].ok || played[0].vol != 50 || played[0].style != "still" {
 		t.Fatalf("unexpected soundPlayer calls for turnDoneMsg: %v", played)
 	}
 
-	// Reset and verify /sound off, /sound on, and /sound <N> persist globally and play preview.
+	// Reset and verify /sound off, /sound on, /sound <style>, and /sound <N> persist globally and preview.
 	played = nil
 	m.handleSlashCommand("/sound off")
 	if m.NotifySound || m.CopyToast != "Audio notifications disabled" {
@@ -893,33 +894,53 @@ func TestNotifySoundConfigAndCommand(t *testing.T) {
 	}
 
 	m.handleSlashCommand("/sound on")
-	if !m.NotifySound || m.CopyToast != "Audio notifications enabled (50%)" {
+	if !m.NotifySound || m.CopyToast != "Audio: still (50%)" {
 		t.Fatalf("expected /sound on to enable and toast, got enabled=%v toast=%q", m.NotifySound, m.CopyToast)
 	}
-	if len(played) != 1 || !played[0].ok || played[0].vol != 50 {
-		t.Fatalf("expected /sound on preview chime at 50, got %v", played)
+	if len(played) != 1 || !played[0].ok || played[0].vol != 50 || played[0].style != "still" {
+		t.Fatalf("expected /sound on preview chime at 50 still, got %v", played)
 	}
 	if saved, ok := session.LoadSettings()["notify_sound"].(bool); !ok || !saved {
 		t.Fatalf("expected persisted notify_sound=true, got %v (present=%v)", saved, ok)
 	}
 
-	// Numeric /sound <volume> sets volume, persists it, enables sound, and previews at that volume.
+	// Numeric /sound <volume> sets volume, persists it, preserves style, and previews.
 	played = nil
 	m.handleSlashCommand("/sound 25")
-	if !m.NotifySound || m.NotifySoundVolume != 25 || m.CopyToast != "Audio notifications: 25%" {
+	if !m.NotifySound || m.NotifySoundVolume != 25 || m.CopyToast != "Audio: still (25%)" {
 		t.Fatalf("expected /sound 25 to set volume=25, got enabled=%v vol=%d toast=%q", m.NotifySound, m.NotifySoundVolume, m.CopyToast)
 	}
-	if len(played) != 1 || !played[0].ok || played[0].vol != 25 {
-		t.Fatalf("expected preview chime at volume 25, got %v", played)
+	if len(played) != 1 || !played[0].ok || played[0].vol != 25 || played[0].style != "still" {
+		t.Fatalf("expected preview chime at volume 25 still, got %v", played)
 	}
 	if gotVol := fhruntime.CfgInt(session.LoadSettings(), "notify_sound_volume", -1); gotVol != 25 {
 		t.Fatalf("expected persisted notify_sound_volume=25, got %d", gotVol)
 	}
 
-	// /sound 0 turns notifications off without clobbering the stored volume.
+	// Style selection via /sound <style> preserves volume and persists style.
+	played = nil
+	m.handleSlashCommand("/sound settle")
+	if !m.NotifySound || m.NotifySoundStyle != "settle" || m.NotifySoundVolume != 25 || m.CopyToast != "Audio: settle (25%)" {
+		t.Fatalf("expected /sound settle keeping volume=25, got enabled=%v style=%q vol=%d toast=%q", m.NotifySound, m.NotifySoundStyle, m.NotifySoundVolume, m.CopyToast)
+	}
+	if len(played) != 1 || played[0].style != "settle" || played[0].vol != 25 {
+		t.Fatalf("expected preview chime for settle at 25, got %v", played)
+	}
+	if gotStyle, _ := session.LoadSettings()["notify_sound_style"].(string); gotStyle != "settle" {
+		t.Fatalf("expected persisted notify_sound_style=settle, got %q", gotStyle)
+	}
+
+	// Combined style + volume works too.
+	played = nil
+	m.handleSlashCommand("/sound tap 40")
+	if m.NotifySoundStyle != "tap" || m.NotifySoundVolume != 40 || m.CopyToast != "Audio: tap (40%)" {
+		t.Fatalf("expected /sound tap 40, got style=%q vol=%d toast=%q", m.NotifySoundStyle, m.NotifySoundVolume, m.CopyToast)
+	}
+
+	// /sound 0 turns notifications off without clobbering stored volume or style.
 	m.handleSlashCommand("/sound 0")
-	if m.NotifySound || m.NotifySoundVolume != 25 || m.CopyToast != "Audio notifications disabled" {
-		t.Fatalf("expected /sound 0 to disable while preserving volume=25, got enabled=%v vol=%d toast=%q", m.NotifySound, m.NotifySoundVolume, m.CopyToast)
+	if m.NotifySound || m.NotifySoundVolume != 40 || m.NotifySoundStyle != "tap" || m.CopyToast != "Audio notifications disabled" {
+		t.Fatalf("expected /sound 0 to disable while preserving volume=40 style=tap, got enabled=%v vol=%d style=%q toast=%q", m.NotifySound, m.NotifySoundVolume, m.NotifySoundStyle, m.CopyToast)
 	}
 }
 
@@ -941,7 +962,7 @@ func TestBusySteerAndQueueModes(t *testing.T) {
 	// shows hint in activity line, auto-dispatches on reply, and defers sound until drained.
 	m.NotifySound = true
 	var played []bool
-	m.soundPlayer = func(ok bool, _ int) { played = append(played, ok) }
+	m.soundPlayer = func(ok bool, _ int, _ string) { played = append(played, ok) }
 	m.Busy = true
 	m.TurnStart = time.Now()
 	m.TurnCount = 1
@@ -1038,5 +1059,69 @@ func TestExitSummaryRetainsTenLinesAndClearSession(t *testing.T) {
 	errText := errBuf.String()
 	if !strings.HasPrefix(errText, "\nSession: 20261217-011200-abcd\n") || !strings.Contains(errText, "Resume:  nowt --resume 20261217-011200-abcd\n") || !strings.HasSuffix(errText, "\n\n") {
 		t.Fatalf("unexpected formatted session block:\n%q", errText)
+	}
+}
+
+func TestPlanModeToggleCommandsAndHerdrOSC7501(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	work := t.TempDir()
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["workdir"] = work
+
+	m := NewModel(ag.Root, work, ag)
+	m.Width, m.Height = 100, 30
+	if m.PlanMode {
+		t.Fatalf("expected default PlanMode=false")
+	}
+
+	// Shift+Tab toggles into Plan Mode and updates composer metadata + window title.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	if !m.PlanMode || !ag.PlanMode() {
+		t.Fatalf("expected Shift+Tab to enable PlanMode")
+	}
+	if meta := m.composerMeta(ag.CfgSnapshot()); meta.Mode != "Plan" {
+		t.Fatalf("expected composerMeta.Mode=Plan, got %q", meta.Mode)
+	}
+	if v := m.View(); v.WindowTitle != "nowt · plan" || v.ProgramStatus == nil || v.ProgramStatus.State != tea.ProgramStateIdle {
+		t.Fatalf("unexpected idle plan view metadata: title=%q status=%+v", v.WindowTitle, v.ProgramStatus)
+	}
+
+	// /plan path sets custom plan_file; /build switches back to Build Mode.
+	m.handleSlashCommand("/plan path specs/work.md")
+	if ag.PlanFilePath() != filepath.Join(work, "specs", "work.md") {
+		t.Fatalf("unexpected PlanFilePath after /plan path: %q", ag.PlanFilePath())
+	}
+	m.handleSlashCommand("/build")
+	if m.PlanMode || ag.PlanMode() {
+		t.Fatalf("expected /build to return to Build Mode")
+	}
+
+	// Verify Herdr OSC 7501 status transitions across idle -> working -> done -> error -> interrupted.
+	m.handleSlashCommand("/plan")
+	t.Setenv("OPENAI_API_KEY", "test-key")
+	m.submitMessage("inspect repo", nil)
+	vWork := m.View()
+	if vWork.WindowTitle != "● nowt (plan) · working" || vWork.ProgramStatus == nil || vWork.ProgramStatus.State != tea.ProgramStateWorking {
+		t.Fatalf("unexpected working view metadata: title=%q status=%+v", vWork.WindowTitle, vWork.ProgramStatus)
+	}
+	if seq := xansi.SetProgramStatus(*vWork.ProgramStatus); !strings.Contains(seq, "\x1b]7501;") || !strings.Contains(seq, "state=working") || !strings.Contains(seq, "app=nowt") {
+		t.Fatalf("unexpected OSC 7501 working sequence: %q", seq)
+	}
+
+	m.Update(turnDoneMsg{Status: "replied", Summary: "ok"})
+	if st := m.View().ProgramStatus; st == nil || st.State != tea.ProgramStateDone {
+		t.Fatalf("expected ProgramStateDone after replied turn, got %+v", st)
+	}
+
+	m.Busy = true
+	m.Update(turnDoneMsg{Status: "error", Summary: "fail"})
+	if st := m.View().ProgramStatus; st == nil || st.State != tea.ProgramStateError {
+		t.Fatalf("expected ProgramStateError after failed turn, got %+v", st)
+	}
+
+	m.Busy = true
+	m.Update(turnDoneMsg{Status: "interrupted"})
+	if st := m.View().ProgramStatus; st == nil || st.State != tea.ProgramStateIdle {
+		t.Fatalf("expected ProgramStateIdle after interrupt, got %+v", st)
 	}
 }

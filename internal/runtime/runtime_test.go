@@ -402,3 +402,71 @@ func TestVendorSessionHeaders(t *testing.T) {
 		t.Fatalf("expected x-session-id header for openrouter, got %q", got)
 	}
 }
+
+func TestPlanModeGuardrailAndPlanFile(t *testing.T) {
+	work := t.TempDir()
+	sessDir := t.TempDir()
+	ag := NewAgent(sessDir)
+	ag.Cfg["workdir"] = work
+	planPath := ag.PlanFilePath()
+	if planPath != filepath.Join(sessDir, "plan.md") {
+		t.Fatalf("expected default plan path inside session dir, got %q", planPath)
+	}
+
+	// Read-only commands are allowed in Plan Mode.
+	for _, cmd := range []string{
+		"git status",
+		"git diff --stat",
+		"rg CheckPlanModeCommand internal/runtime",
+		"cat README.md",
+		"ls -la",
+		"git log -n 5 2>/dev/null",
+	} {
+		if msg := CheckPlanModeCommand(cmd, planPath, work); msg != "" {
+			t.Fatalf("expected read-only command %q allowed, got %q", cmd, msg)
+		}
+	}
+
+	// Mutating commands are blocked in Plan Mode.
+	for _, cmd := range []string{
+		"rm README.md",
+		"echo hi > repo.txt",
+		"sed -i 's/a/b/' file.go",
+		"git commit -m test",
+		"git branch -D feat",
+		"tee out.txt",
+		"cat <<'EOF' > repo.txt\nhello\nEOF",
+		"cat <<'EOF' > \"$NOWT_PLAN_FILE\"\nhi\nEOF\nrm foo.txt",
+	} {
+		if msg := CheckPlanModeCommand(cmd, planPath, work); msg == "" {
+			t.Fatalf("expected mutating command %q blocked in Plan Mode", cmd)
+		}
+	}
+
+	// Standalone heredoc/redirect writes strictly to $NOWT_PLAN_FILE or planPath are allowed.
+	for _, cmd := range []string{
+		"cat <<'EOF' > \"$NOWT_PLAN_FILE\"\n# Plan\n1. Step one\nEOF",
+		"cat <<'EOF' >> \"$NOWT_PLAN_FILE\"\n2. Step two\nEOF",
+		fmt.Sprintf("cat <<'EOF' > %q\n# Plan\nEOF", planPath),
+		"printf '# Quick plan\\n' > \"$NOWT_PLAN_FILE\"",
+	} {
+		if msg := CheckPlanModeCommand(cmd, planPath, work); msg != "" {
+			t.Fatalf("expected standalone plan write %q allowed, got %q", cmd, msg)
+		}
+	}
+
+	// Verify SetPlanMode + SaveConfig persists in session config cleanly.
+	ag.SetPlanMode(true)
+	ag.SetCfg("plan_file", "docs/plan.md")
+	if err := ag.SaveConfig(); err != nil {
+		t.Fatalf("SaveConfig failed: %v", err)
+	}
+	ag2 := NewAgent(sessDir)
+	ag2.loadConfig()
+	if !ag2.PlanMode() {
+		t.Fatalf("expected reloaded PlanMode=true")
+	}
+	if ag2.PlanFilePath() != filepath.Join(work, "docs", "plan.md") {
+		t.Fatalf("expected custom plan file resolved under workdir, got %q", ag2.PlanFilePath())
+	}
+}

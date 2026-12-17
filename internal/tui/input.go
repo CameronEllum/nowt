@@ -746,6 +746,8 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 		barCol = p.Shell
 		promptCol = p.Shell
 		promptGlyph = "! "
+	} else if meta.Mode == "Plan" {
+		barCol = p.Warn
 	}
 	if m.ViEnabled && m.ViMode == "normal" {
 		promptGlyph = ": "
@@ -886,8 +888,13 @@ func renderComposerMeta(meta ComposerMeta, p Palette, bandBG lipgloss.Color, isS
 	modeCol := p.Code
 	if isShell {
 		modeCol = p.Shell
+	} else if meta.Mode == "Plan" {
+		modeCol = p.Warn
 	}
 	modeSt := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(modeCol))
+	if !isShell && meta.Mode == "Plan" {
+		modeSt = modeSt.Bold(true)
+	}
 	effortSt := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Warn))
 
 	var plain strings.Builder

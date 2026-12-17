@@ -190,28 +190,31 @@ func TestBuildSoftChimeWAV(t *testing.T) {
 		}
 		return maxAbs
 	}
-	for _, ok := range []bool{true, false} {
-		wav := buildSoftChimeWAV(ok)
+	for _, st := range NotifySoundStyles {
+		wav := buildNotifyChimeWAV(st, 50)
 		if len(wav) <= 44 {
-			t.Fatalf("expected valid WAV payload, got %d bytes", len(wav))
+			t.Fatalf("expected valid WAV payload for %s, got %d bytes", st, len(wav))
 		}
 		if string(wav[0:4]) != "RIFF" || string(wav[8:12]) != "WAVE" || string(wav[36:40]) != "data" {
-			t.Fatalf("invalid WAV header: %q / %q / %q", wav[0:4], wav[8:12], wav[36:40])
+			t.Fatalf("invalid WAV header for %s: %q / %q / %q", st, wav[0:4], wav[8:12], wav[36:40])
 		}
 		dataLen := binary.LittleEndian.Uint32(wav[40:44])
 		if int(dataLen) != len(wav)-44 {
-			t.Fatalf("WAV data length mismatch: header=%d actual=%d", dataLen, len(wav)-44)
+			t.Fatalf("WAV data length mismatch for %s: header=%d actual=%d", st, dataLen, len(wav)-44)
 		}
 		maxAbs := peak(wav)
 		if maxAbs == 0 || maxAbs > 11500 {
-			t.Fatalf("unexpected peak amplitude %d for ok=%v", maxAbs, ok)
+			t.Fatalf("unexpected peak amplitude %d for style=%s", maxAbs, st)
 		}
 	}
-	p0 := peak(buildSoftChimeWAVWithVolume(true, 0))
-	p20 := peak(buildSoftChimeWAVWithVolume(true, 20))
-	p50 := peak(buildSoftChimeWAVWithVolume(true, 50))
-	p100 := peak(buildSoftChimeWAVWithVolume(true, 100))
+	p0 := peak(buildNotifyChimeWAV(SoundStyleStill, 0))
+	p20 := peak(buildNotifyChimeWAV(SoundStyleStill, 20))
+	p50 := peak(buildNotifyChimeWAV(SoundStyleStill, 50))
+	p100 := peak(buildNotifyChimeWAV(SoundStyleStill, 100))
 	if p0 != 0 || !(p20 < p50 && p50 < p100) {
 		t.Fatalf("expected monotonic volume peaks (0 < p20 < p50 < p100), got %d, %d, %d, %d", p0, p20, p50, p100)
+	}
+	if NormalizeNotifySoundStyle("SETTLE") != SoundStyleSettle || NormalizeNotifySoundStyle("unknown") != SoundStyleStill {
+		t.Fatalf("unexpected NormalizeNotifySoundStyle behavior")
 	}
 }

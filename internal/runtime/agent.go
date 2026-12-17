@@ -258,6 +258,24 @@ func (a *Agent) SetCfg(key string, val any) {
 	a.stateMu.Unlock()
 }
 
+// SaveConfig persists the current agent configuration to its session config file.
+func (a *Agent) SaveConfig() error {
+	p := a.ConfigPath()
+	cfg := a.CfgSnapshot()
+	if strings.HasSuffix(p, ".json") {
+		b, err := json.MarshalIndent(cfg, "", " ")
+		if err != nil {
+			return err
+		}
+		return platform.AtomicWriteFile(p, append(b, '\n'), 0o600)
+	}
+	b, err := MarshalYAML2(cfg)
+	if err != nil {
+		return err
+	}
+	return platform.AtomicWriteFile(p, b, 0o600)
+}
+
 func (a *Agent) Observe(kind string, data map[string]any) {
 	if a.Observer != nil {
 		a.Observer(kind, data)
@@ -750,6 +768,7 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 	if maxTurns <= 0 {
 		maxTurns = 1_000_000_000
 	}
+	planNoted := false
 
 	for {
 		if a.metaInt("turn")-startTurn >= maxTurns {
@@ -768,6 +787,10 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 		if captured, ch := CaptureImages(a.Items, a.Root, workdir, maxImg); ch {
 			a.Items = captured
 			a.SaveTranscript(false)
+		}
+		if !planNoted && a.PlanMode() {
+			a.AppendNote(a.PlanModeNote())
+			planNoted = true
 		}
 		a.flushNotes()
 
@@ -992,6 +1015,10 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 		}
 
 		a.LoadTranscriptIfEdited("mid-turn")
+		if !planNoted && a.PlanMode() {
+			a.AppendNote(a.PlanModeNote())
+			planNoted = true
+		}
 		a.flushNotes()
 		if CfgBool(a.Cfg, "status_line", true) {
 			a.AppendNote(a.StatusLine())
@@ -1059,6 +1086,15 @@ func (a *Agent) runShellTool(ctx context.Context, args map[string]any, k int) (s
 	_ = os.MkdirAll(workdir, 0o755)
 
 	cmdText, _ := args["command"].(string)
+	planPath := a.PlanFilePath()
+	if a.PlanMode() {
+		if blocked := CheckPlanModeCommand(cmdText, planPath, workdir); blocked != "" {
+			return "bash: " + blocked, false
+		}
+		if isStandalonePlanWrite(cmdText, planPath, workdir) {
+			_ = os.MkdirAll(filepath.Dir(planPath), 0o755)
+		}
+	}
 	if a.PreBashHook != nil {
 		if blocked := a.PreBashHook(cmdText); blocked != "" {
 			return "bash: blocked by hook: " + blocked, false
@@ -1092,7 +1128,7 @@ func (a *Agent) runShellTool(ctx context.Context, args map[string]any, k int) (s
 
 	envMap := EnvironMap()
 	envList := FilterEnv(envMap, a.Cfg["shell_environment_policy"])
-	envList = append(envList, "NOWT_SESSION="+a.Root)
+	envList = append(envList, "NOWT_SESSION="+a.Root, "NOWT_PLAN_FILE="+planPath)
 
 	argv := a.Shell.CommandArgs(cmdText)
 	cmdCtx, cmdCancel := context.WithTimeout(ctx, time.Duration(timeoutS)*time.Second)

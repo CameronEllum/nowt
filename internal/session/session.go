@@ -411,6 +411,19 @@ func SetTitle(sessDir, title string) error {
 	return AtomicWriteJSON(p, data)
 }
 
+// TUILockPath returns the interactive TUI pane lock path for a session directory.
+func TUILockPath(sessDir string) string {
+	return filepath.Join(sessDir, ".state", "tui.lock")
+}
+
+// IsActive reports whether another Nowt TUI or agent run currently holds a lock on sessDir.
+func IsActive(sessDir string) bool {
+	if strings.TrimSpace(sessDir) == "" {
+		return false
+	}
+	return platform.IsLocked(TUILockPath(sessDir)) || platform.IsLocked(filepath.Join(sessDir, ".state", "session.lock"))
+}
+
 // Trash moves a session directory to $NOWT_HOME/trash/<id>, refusing if active in another process.
 func Trash(sessDir string) error {
 	lockPath := filepath.Join(sessDir, ".state", "session.lock")
