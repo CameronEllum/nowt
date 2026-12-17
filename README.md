@@ -8,6 +8,8 @@
 
 Minimalist Go coding agent harness: **nowt** but a ~1 KB system prompt, a single shell tool, and a model-editable `transcript.json`. Built as a fast, zero-dependency static binary (`CGO_ENABLED=0`) for Linux (`amd64`) and Windows (`amd64`).
 
+> `nowt` began as a Go port of **FreeHand**, preserving FreeHand's core philosophy of radical harness simplicity—a minimal ~1 KB system prompt, one shell tool, and a model-editable `transcript.json`.
+
 ---
 
 ## Core Design

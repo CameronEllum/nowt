@@ -220,21 +220,7 @@ func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
 }
 
 func (m *Model) appendWelcomeBanner() {
-	cfg := m.Agent.CfgSnapshot()
-	niceModel, provName := m.resolveModelDisplay(cfg)
-	eff := fhruntime.CfgString(cfg, "reasoning_effort", "")
-	title := BrandName + " v" + fhruntime.Version
-	if niceModel != "" {
-		title += " · " + niceModel
-		if provName != "" {
-			title += " " + provName
-		}
-	}
-	if eff != "" {
-		title += " · " + eff
-	}
-	sub := "? shortcuts · /help commands · ! shell"
-	m.Doc.AppendHeader(title, sub)
+	m.Doc.AppendHeader("n o w t", "")
 }
 
 func (m *Model) replaySessionHistory() {

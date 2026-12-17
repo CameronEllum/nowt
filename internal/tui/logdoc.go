@@ -515,16 +515,16 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 		badgeTop := StyleFG(p.Code).Render("╭───╮")
 		badgeMid := StyleFG(p.Code).Render("│ ") + StyleFGBold(p.Accent).Render("╱") + StyleFG(p.Code).Render(" │")
 		badgeBot := StyleFG(p.Code).Render("╰───╯")
-
-		row1 := replyPad + badgeTop
-		if b.Text != "" {
-			row1 += "  " + StyleFGBold(p.Text).Render(truncateLabel(b.Text, textMax))
+		label := b.Text
+		if label == "" {
+			label = "n o w t"
 		}
-		row2 := replyPad + badgeMid
+		row1 := " " + badgeTop
+		row2 := " " + badgeMid + "  " + StyleFGBold(p.Text).Render(truncateLabel(label, textMax))
 		if b.Secondary != "" {
 			row2 += "  " + StyleFG(p.Dim).Render(truncateLabel(b.Secondary, textMax))
 		}
-		row3 := replyPad + badgeBot
+		row3 := " " + badgeBot
 		b.Styled = []string{"", row1, row2, row3, ""}
 
 	case BlockBanner:

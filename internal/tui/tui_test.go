@@ -1146,7 +1146,7 @@ func TestConfigSlashCommand(t *testing.T) {
 	m := NewModel(ag.Root, t.TempDir(), ag)
 	m.Width, m.Height = 140, 30
 	m.syncDocWidths(true)
-	if !strings.Contains(m.Doc.PlainText(), "╭───╮") || !strings.Contains(m.Doc.PlainText(), "│ ╱ │") {
+	if !strings.Contains(m.Doc.PlainText(), " ╭───╮\n │ ╱ │  n o w t\n ╰───╯") {
 		t.Fatalf("expected Null Badge welcome header, got:\n%s", m.Doc.PlainText())
 	}
 
