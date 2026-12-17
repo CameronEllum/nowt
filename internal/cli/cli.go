@@ -82,7 +82,7 @@ func Main(args []string) int {
 		return 0
 	}
 
-	// Config validation before dispatch (skipped for `web` so browser recovery UI can open).
+	// Config validation before dispatch (skipped for `web` so API recovery endpoints remain reachable).
 	if subcmd != "web" {
 		if _, err := session.ReadSettings(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -311,7 +311,7 @@ Commands:
   skills                   List discovered skills in the current directory
   mcp [list|add|remove|tools|call] Interact with configured MCP servers
   acp                      Run ACP v1 JSON-RPC server over stdio
-  web [--port N]           Start the Nowt Web Workbench
+  web [--port N]           Start the Nowt Web API server
   stats [--days N]         Show token usage across Nowt, Codex, and Claude Code
   doctor                   Run offline environment and security checks
   gc [--days N] [--dry-run] Reclaim old trash, traces, outputs, and snapshots

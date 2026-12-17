@@ -104,13 +104,13 @@ func Ensure(cwd string) (map[string]any, error) {
 	build := BuildID()
 	st := ReadState()
 	if ans := Ping(st); ans != nil {
+		base, _, _ := strings.Cut(st.URL, "/?")
 		if ans["build"] == build {
-			return map[string]any{"url": st.URL, "version": fhruntime.Version, "reused": true, "stale": false}, nil
+			return map[string]any{"url": base, "token": st.Token, "version": fhruntime.Version, "reused": true, "stale": false}, nil
 		}
 		if ans["busy"] == true {
-			return map[string]any{"url": st.URL, "version": ans["version"], "reused": true, "stale": true}, nil
+			return map[string]any{"url": base, "token": st.Token, "version": ans["version"], "reused": true, "stale": true}, nil
 		}
-		base, _, _ := strings.Cut(st.URL, "/?")
 		req, _ := http.NewRequest(http.MethodPost, base+"/api/shutdown", strings.NewReader("{}"))
 		req.Header.Set("Authorization", "Bearer "+st.Token)
 		req.Header.Set("Content-Type", "application/json")
@@ -149,7 +149,7 @@ func Ensure(cwd string) (map[string]any, error) {
 	for time.Now().Before(deadline) {
 		st2 := ReadState()
 		if st2 != nil && st2.Build == build && Ping(st2) != nil {
-			return map[string]any{"url": st2.URL, "version": fhruntime.Version, "reused": false, "stale": false}, nil
+			return map[string]any{"url": st2.URL, "token": st2.Token, "version": fhruntime.Version, "reused": false, "stale": false}, nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -211,7 +211,6 @@ func ServeBackground(cwd string) int {
 // RunWebCLI implements `nowt web`.
 func RunWebCLI(args []string) int {
 	port := 0
-	noOpen := false
 	background := false
 	isDaemon := false
 	asJSON := false
@@ -224,7 +223,7 @@ func RunWebCLI(args []string) int {
 				i++
 			}
 		case "--no-open":
-			noOpen = true
+			// Accepted for compatibility; no browser UI is served.
 		case "--background":
 			background = true
 		case "--daemon":
@@ -251,7 +250,7 @@ func RunWebCLI(args []string) int {
 			b, _ := json.Marshal(res)
 			fmt.Println(string(b))
 		} else {
-			fmt.Println(res["url"])
+			fmt.Printf("%s (token: %s)\n", res["url"], res["token"])
 		}
 		return 0
 	}
@@ -262,13 +261,10 @@ func RunWebCLI(args []string) int {
 		return 1
 	}
 	if asJSON {
-		b, _ := json.Marshal(map[string]any{"url": srv.URL})
+		b, _ := json.Marshal(map[string]any{"url": srv.URL, "token": srv.Hub.Token})
 		fmt.Println(string(b))
 	} else {
-		fmt.Printf("Nowt Web Workbench: %s\n", srv.URL)
-	}
-	if !noOpen {
-		_ = platform.OpenBrowser(srv.URL)
+		fmt.Printf("Nowt Web API: %s (token: %s)\n", srv.URL, srv.Hub.Token)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

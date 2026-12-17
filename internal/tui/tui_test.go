@@ -8,7 +8,9 @@ import (
 	"time"
 
 	fhruntime "nowt/internal/runtime"
+	"nowt/internal/session"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/lipgloss"
 	xansi "github.com/charmbracelet/x/ansi"
 )
 
@@ -509,7 +511,150 @@ func TestConcurrentFooterAndMetaAccess(t *testing.T) {
 	wg.Wait()
 
 	footer := xansi.Strip(m.renderFooter())
-	if strings.Contains(footer, "  0%") {
-		t.Fatalf("expected non-zero context percentage in footer after Account(), got %q", footer)
+	if !strings.Contains(footer, "15.0K (15%)") {
+		t.Fatalf("expected 15.0K (15%%) in footer after Account(), got %q", footer)
+	}
+}
+
+func TestDelineatedUserAndReplyBars(t *testing.T) {
+	doc := NewLogDocument(DarkPalette, 80)
+	doc.AppendUserBand("hi", 1)
+	doc.AppendCommand("echo ok", "ok", 0)
+	doc.AppendReply("Hi! What can I help you with?")
+	doc.AppendTurnClose(3500*time.Millisecond, true, "")
+
+	plain := doc.PlainText()
+	if strings.Contains(plain, "├─") || strings.Contains(plain, "╰─") {
+		t.Fatalf("expected tree connectors removed, got:\n%s", plain)
+	}
+
+	var userLine, cmdLine, replyLine, closeLine string
+	for i, ln := range strings.Split(plain, "\n") {
+		switch {
+		case strings.Contains(ln, "hi"):
+			userLine = ln
+		case strings.Contains(ln, "Run echo ok"):
+			cmdLine = doc.Lines()[i]
+		case strings.Contains(ln, "Hi! What can I help you with?"):
+			replyLine = doc.Lines()[i]
+		case strings.Contains(ln, "4s"):
+			closeLine = doc.Lines()[i]
+		}
+	}
+	if !strings.HasPrefix(userLine, "    hi") {
+		t.Fatalf("expected plain user line to align cleanly at '    hi', got %q", userLine)
+	}
+	wantUserBar := " " + lipgloss.NewStyle().Background(lipgloss.Color(DarkPalette.Band)).Foreground(lipgloss.Color(DarkPalette.Code)).Render("▌")
+	var styledUserLine, styledTopLine, styledBotLine string
+	for i, ln := range strings.Split(plain, "\n") {
+		if strings.Contains(ln, "hi") {
+			styledTopLine = doc.Lines()[i-1]
+			styledUserLine = doc.Lines()[i]
+			styledBotLine = doc.Lines()[i+1]
+			break
+		}
+	}
+	if !strings.HasPrefix(styledUserLine, wantUserBar) {
+		t.Fatalf("expected user card to use blue ▌ LHS bar on Band bg, got %q", styledUserLine)
+	}
+	if !strings.Contains(xansi.Strip(styledTopLine), "▖▄▄") || !strings.Contains(xansi.Strip(styledBotLine), "▘▀▀") {
+		t.Fatalf("expected half-height ▄/▀ edges on user card, got top=%q bot=%q", xansi.Strip(styledTopLine), xansi.Strip(styledBotLine))
+	}
+	for name, styled := range map[string]string{"command": cmdLine, "reply": replyLine, "turn_close": closeLine} {
+		stripped := xansi.Strip(styled)
+		wantPref := "  "
+		if name == "command" {
+			wantPref = "    "
+		}
+		if strings.Contains(stripped, "┃") || strings.Contains(stripped, "▌") || !strings.HasPrefix(stripped, wantPref) {
+			t.Fatalf("expected %s to start with %q without bar, got %q", name, wantPref, stripped)
+		}
+	}
+
+	// Verify live command description in activity indicator and turnCloseSummary formatting.
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["model"] = "deepseek-v4.1-flash"
+	ag.Cfg["context_window"] = 100000
+	ag.Account(&fhruntime.Response{Usage: fhruntime.Usage{InputTokens: 10000, OutputTokens: 5000}})
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	m.handleAgentEvent("tool_start", map[string]any{
+		"name": "shell",
+		"args": map[string]any{"description": "Run unit tests", "command": "go test ./..."},
+	})
+	if m.Activity != "Run unit tests" {
+		t.Fatalf("expected live activity from description, got %q", m.Activity)
+	}
+	if sum := m.turnCloseSummary(); !strings.Contains(sum, "15.0K (15%)") {
+		t.Fatalf("expected context summary in turnCloseSummary, got %q", sum)
+	}
+
+	inp := NewInputModel(t.TempDir(), false)
+	inp.SetValue("hello")
+	comp := inp.RenderLinesWithMeta(80, DarkPalette, "Ask", true, ComposerMeta{
+		Mode:     "Nowt",
+		Model:    "DeepSeek V4.1 Flash",
+		Provider: "OpenCode Go",
+		Effort:   "high",
+	})
+	for _, ln := range comp {
+		if w := xansi.StringWidth(ln); w > 80 {
+			t.Fatalf("composer line exceeded width 80 (%d): %q", w, xansi.Strip(ln))
+		}
+	}
+	if len(comp) != 5 {
+		t.Fatalf("expected 5 composer rows (top half, input, spacer, attrs, bottom half), got %d", len(comp))
+	}
+	if !strings.HasPrefix(xansi.Strip(comp[0]), " ▖▄▄") || !strings.HasPrefix(xansi.Strip(comp[4]), " ▘▀▀") {
+		t.Fatalf("expected half-height ▄/▀ edges on composer, got top=%q bot=%q", xansi.Strip(comp[0]), xansi.Strip(comp[4]))
+	}
+	if strings.TrimSpace(strings.TrimPrefix(xansi.Strip(comp[2]), " ▌")) != "" {
+		t.Fatalf("expected blank spacer row between input and attributes, got %q", xansi.Strip(comp[2]))
+	}
+	if !strings.Contains(xansi.Strip(comp[3]), "Nowt · DeepSeek V4.1 Flash OpenCode Go · high") {
+		t.Fatalf("expected OpenCode-style model attributes row, got %q", xansi.Strip(comp[3]))
+	}
+	if !strings.HasPrefix(xansi.Strip(comp[1]), " ▌  ") {
+		t.Fatalf("expected composer to have LHS ' ▌  ' bar, got %q", xansi.Strip(comp[1]))
+	}
+}
+
+func TestMaxLineWidthConfigAndSlashCommand(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	if m.MaxLineWidth != 120 {
+		t.Fatalf("expected default MaxLineWidth 120, got %d", m.MaxLineWidth)
+	}
+
+	m.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
+	if m.Doc.Width != 120 {
+		t.Fatalf("expected conversation doc width capped at 120, got %d", m.Doc.Width)
+	}
+	compLines, _, footerLine, _ := m.layoutChrome()
+	if got := xansi.StringWidth(compLines[0]); got != 199 {
+		t.Fatalf("expected composer card to stay full width (199 with left margin), got %d", got)
+	}
+	if got := xansi.StringWidth(footerLine); got != 200 {
+		t.Fatalf("expected footer to stay full width (200), got %d", got)
+	}
+
+	m.handleSlashCommand("/width 80")
+	if m.MaxLineWidth != 80 || m.Doc.Width != 80 {
+		t.Fatalf("expected /width 80 to update MaxLineWidth and Doc.Width, got max=%d doc=%d", m.MaxLineWidth, m.Doc.Width)
+	}
+	settings := session.LoadSettings()
+	if got := fhruntime.CfgInt(settings, "max_line_width", -1); got != 80 {
+		t.Fatalf("expected global max_line_width saved as 80, got %d", got)
+	}
+
+	m.handleSlashCommand("/width off")
+	if m.MaxLineWidth != 0 || m.Doc.Width != 200 {
+		t.Fatalf("expected /width off to uncap width to 200, got max=%d doc=%d", m.MaxLineWidth, m.Doc.Width)
+	}
+
+	m.handleSlashCommand("/width default")
+	if m.MaxLineWidth != 120 || m.Doc.Width != 120 {
+		t.Fatalf("expected /width default to restore 120, got max=%d doc=%d", m.MaxLineWidth, m.Doc.Width)
 	}
 }

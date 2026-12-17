@@ -10,10 +10,11 @@ import (
 )
 
 const (
-	Version            = "0.1.5"
-	LongContextAbove   = 272_000
-	DefaultBashTimeout = 120
-	DefaultMaxChars    = 40_000
+	Version             = "0.1.5"
+	LongContextAbove    = 272_000
+	DefaultBashTimeout  = 120
+	DefaultMaxChars     = 40_000
+	DefaultMaxLineWidth = 120
 )
 
 // PriceTier defines USD per 1M token pricing.
@@ -103,6 +104,7 @@ func DefaultConfig() map[string]any {
 		"shell":                        "auto",
 		"bash_timeout_s":               DefaultBashTimeout,
 		"tool_output_max_chars":        DefaultMaxChars,
+		"max_line_width":               DefaultMaxLineWidth,
 		"stream":                       true,
 		"parallel_tool_calls":          true,
 		"keep_reasoning_items":         true,

@@ -14,6 +14,7 @@ import (
 type BlockKind string
 
 const (
+	BlockHeader        BlockKind = "header"
 	BlockBanner        BlockKind = "banner"
 	BlockUserBand      BlockKind = "user_band"
 	BlockReplyMarkdown BlockKind = "reply_markdown"
@@ -88,6 +89,21 @@ func NewLogDocument(p Palette, width int) *LogDocument {
 		MathMode: "auto",
 		NextID:   1,
 	}
+}
+
+func (d *LogDocument) AppendHeader(title, subtitle string) int {
+	id := d.NextID
+	d.NextID++
+	b := &LogBlock{
+		ID:        id,
+		Kind:      BlockHeader,
+		Text:      title,
+		Secondary: subtitle,
+	}
+	d.Blocks = append(d.Blocks, b)
+	d.renderBlock(b)
+	d.rebuildOffsets()
+	return id
 }
 
 func (d *LogDocument) AppendBanner(version string, infoLines []string, drawn bool) int {
@@ -429,15 +445,24 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 	if w < 24 {
 		w = 24
 	}
-	pipe := StyleFG(p.Rule).Render(" │")
-	branch := StyleFG(p.Rule).Render(" ├─ ")
-	indent := StyleFG(p.Rule).Render(" │    ")
-	contentW := w - 6
+	replyPad := "  "
+	contentW := w - 4
 	if contentW < 16 {
 		contentW = 16
 	}
 
 	switch b.Kind {
+	case BlockHeader:
+		out := []string{""}
+		if b.Text != "" {
+			out = append(out, replyPad+StyleFGBold(p.Text).Render(truncateLabel(b.Text, contentW)))
+		}
+		if b.Secondary != "" {
+			out = append(out, replyPad+StyleFG(p.Dim).Render(truncateLabel(b.Secondary, contentW)))
+		}
+		out = append(out, "")
+		b.Styled = out
+
 	case BlockBanner:
 		rows := Banner(p, b.Text, b.OldLines, b.OK)
 		b.Styled = append([]string{""}, rows...)
@@ -445,41 +470,60 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 
 	case BlockUserBand:
 		bandBG := lipgloss.Color(p.Band)
+		barFG := lipgloss.Color(p.Code)
 		bandStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Text))
-		chevStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Accent)).Bold(true)
-		padW := w - 3
-		if padW < 10 {
-			padW = 10
+		topBar := lipgloss.NewStyle().Foreground(barFG).Render("▖")
+		midBar := lipgloss.NewStyle().Background(bandBG).Foreground(barFG).Render("▌")
+		botBar := lipgloss.NewStyle().Foreground(barFG).Render("▘")
+
+		cardW := w - 2 // 1-col breathing margin left & right
+		leftMargin := " "
+		if cardW < 12 {
+			cardW = w
+			leftMargin = ""
 		}
-		wrapped := WrapText(b.Text, padW-1)
-		out := make([]string, 0, len(wrapped)+1)
-		out = append(out, "")
-		for i, line := range wrapped {
-			prefix := "   "
-			if i == 0 {
-				prefix = " › "
-			}
-			fill := w - 3 - xansi.StringWidth(line)
+		innerMax := cardW - 5 // "▌" + "  " + text + "  "
+		if innerMax < 8 {
+			innerMax = 8
+		}
+		wrapped := WrapText(b.Text, innerMax)
+		topRow := leftMargin + topBar + lipgloss.NewStyle().Foreground(bandBG).Render(strings.Repeat("▄", cardW-1))
+		botRow := leftMargin + botBar + lipgloss.NewStyle().Foreground(bandBG).Render(strings.Repeat("▀", cardW-1))
+
+		out := make([]string, 0, len(wrapped)+4)
+		pl := make([]string, 0, len(wrapped)+4)
+		out = append(out, "", topRow)
+		pl = append(pl, "", "")
+		for _, line := range wrapped {
+			fill := cardW - 3 - xansi.StringWidth(line)
 			if fill < 0 {
 				fill = 0
 			}
-			row := chevStyle.Render(prefix) + bandStyle.Render(line+strings.Repeat(" ", fill))
+			row := leftMargin + midBar + bandStyle.Render("  "+line+strings.Repeat(" ", fill))
 			out = append(out, row)
+			pl = append(pl, leftMargin+"   "+line)
 		}
-		out = append(out, pipe)
+		out = append(out, botRow, "")
+		pl = append(pl, "", "")
 		b.Styled = out
+		b.PlainLines = pl
 
 	case BlockReplyMarkdown:
-		rendered, plainR := RenderMarkdownWithMath(b.Text, p, w-2, d.MathMode, d.MathRendererCmd)
-		out := make([]string, 0, len(rendered)+2)
-		pl := make([]string, 0, len(rendered)+2)
+		rendered, plainR := RenderMarkdownWithMath(b.Text, p, contentW, d.MathMode, d.MathRendererCmd)
+		out := make([]string, 0, len(rendered)+1)
+		pl := make([]string, 0, len(rendered)+1)
 		for i, ln := range rendered {
-			out = append(out, "  "+ln)
+			if IsGraphicsLine(ln) {
+				out = append(out, ln)
+				pl = append(pl, "")
+				continue
+			}
+			out = append(out, replyPad+ln)
 			pStr := xansi.Strip(ln)
 			if i < len(plainR) {
 				pStr = plainR[i]
 			}
-			pl = append(pl, "  "+pStr)
+			pl = append(pl, replyPad+pStr)
 		}
 		out = append(out, "")
 		pl = append(pl, "")
@@ -487,7 +531,7 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 		b.PlainLines = pl
 
 	case BlockCommandGroup:
-		b.Styled = d.renderCommandGroup(b, pipe, branch, indent, contentW)
+		b.Styled = d.renderCommandGroup(b, replyPad+"  ", maxInt(12, contentW-2))
 
 	case BlockToolResult:
 		dot := StyleFG(p.OK).Render("●")
@@ -495,7 +539,7 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 			dot = StyleFG(p.Err).Render("●")
 		}
 		var out []string
-		out = append(out, branch+dot+" "+StyleFGBold(p.Text).Render(b.Text))
+		out = append(out, replyPad+dot+" "+StyleFGBold(p.Text).Render(b.Text))
 		if strings.TrimSpace(b.Secondary) != "" {
 			raw := strings.Split(strings.TrimRight(strings.ReplaceAll(b.Secondary, "\r\n", "\n"), "\n"), "\n")
 			maxShow := 8
@@ -509,33 +553,31 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 				omitted = len(raw) - maxShow
 			}
 			if omitted > 0 {
-				out = append(out, indent+StyleFG(p.Dim).Render(fmt.Sprintf("… %d earlier lines (Ctrl-O to expand)", omitted)))
+				out = append(out, replyPad+"  "+StyleFG(p.Dim).Render(fmt.Sprintf("… %d earlier lines (ctrl+o to expand)", omitted)))
 			}
 			for _, l := range shown {
-				for _, wl := range WrapText(l, contentW) {
-					out = append(out, indent+StyleFG(p.Dim).Render(wl))
+				for _, wl := range WrapText(l, contentW-2) {
+					out = append(out, replyPad+"  "+StyleFG(p.Dim).Render(wl))
 				}
 			}
 		}
-		out = append(out, pipe)
 		b.Styled = out
 
 	case BlockDiff:
 		var out []string
-		out = append(out, branch+StyleFGBold(p.Text).Render(b.Text))
-		diffLines := renderUnifiedDiff(b.Secondary, p, contentW)
+		out = append(out, replyPad+StyleFGBold(p.Text).Render(b.Text))
+		diffLines := renderUnifiedDiff(b.Secondary, p, contentW-2)
 		for _, dl := range diffLines {
-			out = append(out, indent+dl)
+			out = append(out, replyPad+"  "+dl)
 		}
-		out = append(out, pipe)
 		b.Styled = out
 
 	case BlockContextEdit:
-		line := " " + StyleFGBold(p.Text).Render("◆ "+b.Text)
+		line := replyPad + StyleFG(p.Accent).Render("◆") + " " + StyleFG(p.Dim).Render(b.Text)
 		if b.Secondary != "" {
-			line += StyleFG(p.Dim).Render(" · ") + StyleFG(p.Text).Render(b.Secondary)
+			line += StyleFG(p.Dim).Render(" · " + b.Secondary)
 		}
-		b.Styled = []string{pipe, line, pipe}
+		b.Styled = []string{line}
 
 	case BlockNotice:
 		col := p.Dim
@@ -546,9 +588,9 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 		out := make([]string, 0, len(wrapped))
 		for i, wl := range wrapped {
 			if i == 0 {
-				out = append(out, "  "+StyleFG(col).Render("· "+wl))
+				out = append(out, replyPad+StyleFG(col).Render("· "+wl))
 			} else {
-				out = append(out, "    "+StyleFG(col).Render(wl))
+				out = append(out, replyPad+"  "+StyleFG(col).Render(wl))
 			}
 		}
 		b.Styled = out
@@ -558,19 +600,19 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 		if !b.OK {
 			icon = StyleFG(p.Warn).Render("!")
 		}
-		label := fmt.Sprintf("Worked for %s", FormatDuration(b.Duration))
+		label := FormatDuration(b.Duration)
 		if !b.OK && b.Secondary != "" {
 			label = b.Secondary
 		} else if b.Secondary != "" {
 			label += " · " + b.Secondary
 		}
-		wrapped := WrapText(label, contentW)
+		wrapped := WrapText(label, contentW-2)
 		out := make([]string, 0, len(wrapped)+1)
 		for i, wl := range wrapped {
 			if i == 0 {
-				out = append(out, StyleFG(p.Rule).Render(" ╰─ ")+icon+" "+StyleFG(p.Dim).Render(wl))
+				out = append(out, replyPad+icon+" "+StyleFG(p.Dim).Render(wl))
 			} else {
-				out = append(out, "      "+StyleFG(p.Dim).Render(wl))
+				out = append(out, replyPad+"  "+StyleFG(p.Dim).Render(wl))
 			}
 		}
 		out = append(out, "")
@@ -578,7 +620,7 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 	}
 }
 
-func (d *LogDocument) renderCommandGroup(b *LogBlock, pipe, branch, indent string, contentW int) []string {
+func (d *LogDocument) renderCommandGroup(b *LogBlock, pad string, contentW int) []string {
 	p := d.Palette
 	cmds := b.Commands
 	if len(cmds) == 0 {
@@ -602,16 +644,17 @@ func (d *LogDocument) renderCommandGroup(b *LogBlock, pipe, branch, indent strin
 		if c.Exit != 0 {
 			dot = StyleFG(p.Err).Render("●")
 		}
-		head := branch + dot + " " + StyleFGBold(p.Text).Render(string(c.Verb)) + " " + StyleFG(p.Dim).Render(truncateLabel(c.Label, contentW-10))
-		out = append(out, head)
-		if c.Exit != 0 || strings.TrimSpace(c.Output) != "" {
-			maxTail := 8
-			if c.Exit == 0 {
-				maxTail = 4
-			}
-			out = append(out, renderTailLines(c.Output, maxTail, indent, p, contentW)...)
+		hint := ""
+		hintW := 0
+		if c.Exit == 0 && strings.TrimSpace(c.Output) != "" {
+			hint = StyleFG(p.Dim).Render("  (ctrl+o)")
+			hintW = 10
 		}
-		out = append(out, pipe)
+		head := pad + dot + " " + StyleFGBold(p.Text).Render(string(c.Verb)) + " " + StyleFG(p.Dim).Render(truncateLabel(c.Label, maxInt(8, contentW-10-hintW))) + hint
+		out = append(out, head)
+		if c.Exit != 0 && strings.TrimSpace(c.Output) != "" {
+			out = append(out, renderTailLines(c.Output, 8, pad+"  ", p, contentW-2)...)
+		}
 		return out
 	}
 
@@ -630,16 +673,15 @@ func (d *LogDocument) renderCommandGroup(b *LogBlock, pipe, branch, indent strin
 		if len(failed) > 0 {
 			dot = StyleFG(p.Err).Render("●")
 		}
-		out = append(out, branch+dot+" "+StyleFGBold(p.Text).Render(summary)+StyleFG(p.Dim).Render("  (Ctrl-O to expand)"))
+		out = append(out, pad+dot+" "+StyleFGBold(p.Text).Render(summary)+StyleFG(p.Dim).Render("  (ctrl+o)"))
 		showFailed := failed
 		if len(showFailed) > 3 {
 			showFailed = showFailed[len(showFailed)-3:]
 		}
 		for _, fc := range showFailed {
-			out = append(out, indent+StyleFG(p.Err).Render(fmt.Sprintf("exit %d: %s", fc.Exit, truncateLabel(fc.Command, contentW-12))))
-			out = append(out, renderTailLines(fc.Output, 8, indent+"  ", p, contentW-2)...)
+			out = append(out, pad+"  "+StyleFG(p.Err).Render(fmt.Sprintf("exit %d: %s", fc.Exit, truncateLabel(fc.Command, contentW-12))))
+			out = append(out, renderTailLines(fc.Output, 8, pad+"    ", p, contentW-4)...)
 		}
-		out = append(out, pipe)
 		return out
 	}
 
@@ -649,10 +691,9 @@ func (d *LogDocument) renderCommandGroup(b *LogBlock, pipe, branch, indent strin
 		if c.Exit != 0 {
 			dot = StyleFG(p.Err).Render("●")
 		}
-		out = append(out, branch+dot+" "+StyleFGBold(p.Text).Render(string(c.Verb))+" "+StyleFG(p.Dim).Render(truncateLabel(c.Command, contentW-10)))
-		out = append(out, renderTailLines(c.Output, 500, indent, p, contentW)...)
+		out = append(out, pad+dot+" "+StyleFGBold(p.Text).Render(string(c.Verb))+" "+StyleFG(p.Dim).Render(truncateLabel(c.Command, contentW-10)))
+		out = append(out, renderTailLines(c.Output, 500, pad+"  ", p, contentW-2)...)
 	}
-	out = append(out, pipe)
 	return out
 }
 

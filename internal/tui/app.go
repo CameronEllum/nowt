@@ -109,6 +109,7 @@ type Model struct {
 	ShowThinking  bool
 	MouseEnabled  bool
 	BarKind       string
+	MaxLineWidth  int
 	ShowAllModels bool
 
 	SearchMode   bool
@@ -132,8 +133,12 @@ type Model struct {
 	draftTmp        string
 	slashComps      []CompletionItem
 	slashCompsValid bool
-	cachedCtxModel  string
-	cachedCtxWin    int
+	cachedCtxModel    string
+	cachedCtxWin      int
+	cachedMetaKey     string
+	cachedNiceModel   string
+	cachedProvName    string
+	gitBranch         string
 }
 
 func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
@@ -144,6 +149,10 @@ func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
 	mouse := cfg["mouse"] != false
 	showThink := cfg["show_thinking"] == true
 	barKind := fhruntime.CfgString(cfg, "context_bar", "line")
+	maxLineW := fhruntime.CfgInt(cfg, "max_line_width", fhruntime.DefaultMaxLineWidth)
+	if maxLineW < 0 {
+		maxLineW = 0
+	}
 
 	m := &Model{
 		SessDir:      sessDir,
@@ -160,29 +169,43 @@ func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
 		ShowThinking: showThink,
 		MouseEnabled: mouse,
 		BarKind:      barKind,
+		MaxLineWidth: maxLineW,
 	}
+	m.Doc.Width = m.docWidth()
 	m.Doc.MathMode = fhruntime.CfgString(cfg, "math_mode", "auto")
 	m.Doc.MathRendererCmd = fhruntime.CfgString(cfg, "math_renderer_cmd", "")
-	m.appendWelcomeBanner()
-	m.replaySessionHistory()
+	m.gitBranch = readGitBranch(cwd)
+	timeline := export.Timeline(sessDir)
+	if len(timeline) == 0 {
+		m.appendWelcomeBanner()
+	}
+	m.replayTimeline(timeline)
 	return m
 }
 
 func (m *Model) appendWelcomeBanner() {
-	prov := fhruntime.CfgString(m.Agent.Cfg, "provider", "")
-	model := fhruntime.CfgString(m.Agent.Cfg, "model", "")
-	eff := fhruntime.CfgString(m.Agent.Cfg, "reasoning_effort", "medium")
-	p := m.Palette
-	info := []string{
-		StyleFG(p.Text).Render(model) + StyleFG(p.Dim).Render(fmt.Sprintf(" · %s · effort %s", prov, eff)),
-		StyleFG(p.Dim).Render(m.CWD),
-		StyleFG(p.Dim).Render("? shortcuts · /help commands · ! shell"),
+	cfg := m.Agent.CfgSnapshot()
+	niceModel, provName := m.resolveModelDisplay(cfg)
+	eff := fhruntime.CfgString(cfg, "reasoning_effort", "")
+	title := BrandName + " v" + fhruntime.Version
+	if niceModel != "" {
+		title += " · " + niceModel
+		if provName != "" {
+			title += " " + provName
+		}
 	}
-	m.Doc.AppendBanner(fhruntime.Version, info, true)
+	if eff != "" {
+		title += " · " + eff
+	}
+	sub := "? shortcuts · /help commands · ! shell"
+	m.Doc.AppendHeader(title, sub)
 }
 
 func (m *Model) replaySessionHistory() {
-	timeline := export.Timeline(m.SessDir)
+	m.replayTimeline(export.Timeline(m.SessDir))
+}
+
+func (m *Model) replayTimeline(timeline []map[string]any) {
 	for _, ev := range timeline {
 		kind, _ := ev["kind"].(string)
 		switch kind {
@@ -242,7 +265,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.Height < 10 {
 			m.Height = 10
 		}
-		m.Doc.Reflow(m.Width)
+		m.Doc.Reflow(m.docWidth())
 		m.clampScroll()
 		return m, nil
 
@@ -289,6 +312,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case catalogRefreshDoneMsg:
 		m.cachedCtxModel = ""
+		m.cachedMetaKey = ""
 		if m.Modal != nil && m.Modal.Kind == ModalWait {
 			m.Modal = nil
 		}
@@ -363,6 +387,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		note := ""
 		if !ok {
 			note = msg.Summary
+		} else {
+			note = m.turnCloseSummary()
 		}
 		if msg.Err != nil {
 			ok = false
@@ -432,7 +458,16 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 		if tool == "" {
 			tool, _ = data["tool"].(string)
 		}
-		m.Activity = "Running " + tool
+		args, _ := data["args"].(map[string]any)
+		act := "Running " + tool
+		if args != nil {
+			if desc, _ := args["description"].(string); strings.TrimSpace(desc) != "" {
+				act = truncateLabel(desc, 52)
+			} else if cmd, _ := args["command"].(string); strings.TrimSpace(cmd) != "" {
+				act = truncateLabel(cmd, 52)
+			}
+		}
+		m.Activity = act
 		if txt := strings.TrimSpace(m.StreamReply.String()); txt != "" {
 			m.Doc.AppendReply(txt)
 			m.StreamReply.Reset()
@@ -470,6 +505,13 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 		before := jsonFloat(data["before_pct"])
 		after := jsonFloat(data["after_pct"])
 		note, _ := data["note"].(string)
+		if note == "" {
+			tb := jsonFloat(data["tokens_before"])
+			ta := jsonFloat(data["tokens_after_est"])
+			if tb > 0 || ta > 0 {
+				note = fmt.Sprintf("%s → %s tokens", formatCompactTokens(tb), formatCompactTokens(ta))
+			}
+		}
 		if before > 0 || after > 0 {
 			m.Slam = NewSlam(before, after, note, data["by_model"] != false)
 		} else {
@@ -1285,7 +1327,7 @@ func (m *Model) View() tea.View {
 			docLines := m.Doc.Lines()
 			if streamTxt := strings.TrimSpace(m.StreamReply.String()); streamTxt != "" {
 				docLines = append([]string(nil), docLines...)
-				for _, wl := range WrapText(streamTxt, maxInt(16, m.Width-4)) {
+				for _, wl := range WrapText(streamTxt, maxInt(16, m.docWidth()-4)) {
 					docLines = append(docLines, "  "+StyleFG(p.Text).Render(wl))
 				}
 			}
@@ -1379,38 +1421,149 @@ func cosWave(secs, period float64) float64 {
 	return -1 + 4*(x-0.5)
 }
 
+func readGitBranch(cwd string) string {
+	root := session.GitRoot(cwd)
+	if root == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(root, ".git", "HEAD"))
+	if err != nil {
+		return ""
+	}
+	head := strings.TrimSpace(string(raw))
+	const refPrefix = "ref: refs/heads/"
+	if strings.HasPrefix(head, refPrefix) {
+		return strings.TrimPrefix(head, refPrefix)
+	}
+	if len(head) >= 7 {
+		return head[:7]
+	}
+	return ""
+}
+
+func (m *Model) resolveModelDisplay(cfg map[string]any) (niceModel, provName string) {
+	proto := fhruntime.CfgString(cfg, "provider", "")
+	apiBase := fhruntime.CfgString(cfg, "api_base", "")
+	envVar := fhruntime.CfgString(cfg, "api_key_env", "")
+	rawModel := fhruntime.CfgString(cfg, "model", "")
+	key := proto + "|" + apiBase + "|" + envVar + "|" + rawModel
+	if key == m.cachedMetaKey && m.cachedNiceModel != "" {
+		return m.cachedNiceModel, m.cachedProvName
+	}
+
+	pid, pname := inferProviderMeta(proto, apiBase, envVar)
+	nice := ""
+	if cat, err := models.LoadCatalog(models.CatalogPath()); err == nil && cat != nil {
+		if pc, entry := models.FindModel(cat, pid, rawModel); entry != nil {
+			if entry.Name != "" {
+				nice = entry.Name
+			}
+			if pc != nil && pc.Name != "" {
+				pname = pc.Name
+			}
+		} else if pc := cat.Providers[pid]; pc != nil && pc.Name != "" {
+			pname = pc.Name
+		}
+	}
+	if nice == "" {
+		nice = models.FriendlyModelName(rawModel)
+	}
+	if nice == "" {
+		nice = rawModel
+	}
+	m.cachedMetaKey = key
+	m.cachedNiceModel = nice
+	m.cachedProvName = pname
+	return nice, pname
+}
+
+func (m *Model) composerMeta(cfg map[string]any) ComposerMeta {
+	niceModel, provName := m.resolveModelDisplay(cfg)
+	eff := fhruntime.CfgString(cfg, "reasoning_effort", "")
+	mode := "Nowt"
+	if m.Input.IsShellInput() {
+		mode = "Shell"
+	}
+	var extras []string
+	if m.Input.ViEnabled {
+		extras = append(extras, "vi:"+m.Input.ViMode)
+	}
+	if m.CopyToast != "" && time.Now().Before(m.CopyToastUntil) {
+		extras = append(extras, m.CopyToast)
+	}
+	return ComposerMeta{
+		Mode:     mode,
+		Model:    niceModel,
+		Provider: provName,
+		Effort:   eff,
+		Extra:    strings.Join(extras, " · "),
+	}
+}
+
+func (m *Model) turnCloseSummary() string {
+	cfg := m.Agent.CfgSnapshot()
+	meta := m.Agent.MetaSnapshot()
+	model := fhruntime.CfgString(cfg, "model", "")
+	used := jsonFloat(meta["last_context_tokens"])
+	win := float64(m.contextWindowFor(cfg, model))
+	var parts []string
+	if used > 0 {
+		pct := 0.0
+		if win > 0 {
+			pct = (used / win) * 100
+		}
+		parts = append(parts, fmt.Sprintf("%s (%.0f%%)", formatCompactTokens(used), pct))
+	}
+	if known, ok := meta["cost_known"].(bool); !ok || known {
+		if cost := jsonFloat(meta["cost_usd"]); cost > 0 {
+			if cost < 0.01 {
+				parts = append(parts, fmt.Sprintf("$%.4f", cost))
+			} else {
+				parts = append(parts, fmt.Sprintf("$%.2f", cost))
+			}
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatCompactTokens(n float64) string {
+	if n >= 1_000_000 {
+		return fmt.Sprintf("%.1fM", n/1_000_000)
+	}
+	if n >= 1_000 {
+		return fmt.Sprintf("%.1fK", n/1_000)
+	}
+	return fmt.Sprintf("%.0f", n)
+}
+
 func (m *Model) renderFooter() string {
 	p := m.Palette
 	cfg := m.Agent.CfgSnapshot()
 	model := fhruntime.CfgString(cfg, "model", "")
-	eff := fhruntime.CfgString(cfg, "reasoning_effort", "")
-	left := " " + StyleFG(p.Dim).Render(model)
-	if eff != "" {
-		left += StyleFG(p.Rule).Render(" · ") + StyleFG(p.Dim).Render(eff)
-	}
-	if m.Input.ViEnabled {
-		left += StyleFG(p.Rule).Render(" · ") + StyleFG(p.Code).Render("vi:"+m.Input.ViMode)
-	}
-	if m.CopyToast != "" && time.Now().Before(m.CopyToastUntil) {
-		left += StyleFG(p.Rule).Render(" · ") + StyleFG(p.OK).Render(m.CopyToast)
-	}
-
 	used := jsonFloat(m.Agent.MetaValue("last_context_tokens"))
 	win := float64(m.contextWindowFor(cfg, model))
-	level := 0.0
+	pct := 0.0
 	if win > 0 {
-		level = used / win
-	}
-	bw := BarWidth(m.Width, m.BarKind)
-	var right string
-	if bw > 0 {
-		right = StyleFG(p.Dim).Render("context ") + FooterBar(level, bw, p, m.BarKind) + " "
-	} else {
-		right = StyleFG(p.Dim).Render(fmt.Sprintf("%.0f%% ", level*100))
+		pct = (used / win) * 100
 	}
 
-	lw := lipgloss.Width(left)
+	ctxPart := fmt.Sprintf("%.0f%%", pct)
+	if used > 0 {
+		ctxPart = fmt.Sprintf("%s (%.0f%%)", formatCompactTokens(used), pct)
+	}
+	right := StyleFG(p.Dim).Render(ctxPart+"  ") + StyleFG(p.Text).Render("?") + StyleFG(p.Dim).Render(" shortcuts ")
+
 	rw := lipgloss.Width(right)
+	maxLeft := m.Width - rw - 3
+	if maxLeft < 8 {
+		maxLeft = 8
+	}
+	cwdLabel := m.CWD
+	if m.gitBranch != "" {
+		cwdLabel += ":" + m.gitBranch
+	}
+	left := " " + StyleFG(p.Dim).Render(truncateLabel(cwdLabel, maxLeft))
+	lw := lipgloss.Width(left)
 	gap := m.Width - lw - rw
 	if gap < 1 {
 		gap = 1
@@ -1420,7 +1573,8 @@ func (m *Model) renderFooter() string {
 
 func (m *Model) layoutChrome() (compLines, activityLines []string, footerLine string, vpH int) {
 	p := m.Palette
-	compLines = m.Input.RenderLines(m.Width, p, "Ask anything… (/help, @file, !shell)", !m.SearchMode)
+	cfg := m.Agent.CfgSnapshot()
+	compLines = m.Input.RenderLinesWithMeta(m.Width, p, "Ask anything… (/help, @file, !shell)", !m.SearchMode, m.composerMeta(cfg))
 	if m.SearchMode {
 		matchNote := ""
 		if line, cur, total := m.Doc.NextMatch(0); total > 0 && line >= 0 {
@@ -1581,6 +1735,20 @@ func jsonFloat(v any) float64 {
 	default:
 		return 0
 	}
+}
+
+func (m *Model) docWidth() int {
+	w := m.Width
+	if w < 24 {
+		w = 24
+	}
+	if m.MaxLineWidth > 0 && m.MaxLineWidth < w {
+		if m.MaxLineWidth < 24 {
+			return 24
+		}
+		return m.MaxLineWidth
+	}
+	return w
 }
 
 func maxInt(a, b int) int {

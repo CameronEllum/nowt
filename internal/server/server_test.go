@@ -16,7 +16,7 @@ import (
 	"nowt/internal/session"
 )
 
-func TestServerSecurityAndStaticAndAPI(t *testing.T) {
+func TestServerSecurityAndAPI(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("NOWT_HOME", home)
 	t.Setenv("OPENAI_API_KEY", "test-key")
@@ -52,7 +52,6 @@ func TestServerSecurityAndStaticAndAPI(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 	session.SetTrust(work, true)
-	session.SaveSetting("web_theme", "dark")
 
 	srv, err := NewServer(work, 0)
 	if err != nil {
@@ -101,15 +100,14 @@ func TestServerSecurityAndStaticAndAPI(t *testing.T) {
 		t.Fatalf("expected 403 for missing bearer token, got %d", resp.StatusCode)
 	}
 
-	// 4. Root static HTML
+	// 4. Root static UI is absent (API-only server) and /api/ping works with Bearer auth
 	resp, err = client.Get(baseURL + "/?token=" + srv.Hub.Token)
 	if err != nil {
 		t.Fatalf("root GET failed: %v", err)
 	}
-	htmlBytes, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(htmlBytes), "data-theme") {
-		t.Fatalf("expected 200 HTML with data-theme, got status=%d len=%d", resp.StatusCode, len(htmlBytes))
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unauthenticated root GET, got status=%d", resp.StatusCode)
 	}
 
 	// Helper for authorized JSON API calls
@@ -135,6 +133,15 @@ func TestServerSecurityAndStaticAndAPI(t *testing.T) {
 		return res.StatusCode, parsed
 	}
 
+	st, _ := doJSON("GET", "/", nil)
+	if st != http.StatusNotFound {
+		t.Fatalf("expected 404 on authorized GET /, got %d", st)
+	}
+	st, ping := doJSON("GET", "/api/ping", nil)
+	if st != http.StatusOK || ping["version"] == nil {
+		t.Fatalf("unexpected /api/ping: %d %v", st, ping)
+	}
+
 	// 5. Malformed JSON POST -> 400 invalid_json
 	req, _ = http.NewRequest("POST", baseURL+"/api/settings", strings.NewReader("{bad json"))
 	req.Header.Set("Authorization", "Bearer "+srv.Hub.Token)
@@ -149,15 +156,16 @@ func TestServerSecurityAndStaticAndAPI(t *testing.T) {
 	}
 
 	// 6. /api/state, /api/auth/plugins, /api/workbench/health
-	st, state := doJSON("GET", "/api/state", nil)
+	var state, plugins, health map[string]any
+	st, state = doJSON("GET", "/api/state", nil)
 	if st != 200 || state["cwd"] == nil {
 		t.Fatalf("unexpected /api/state: %d %v", st, state)
 	}
-	st, plugins := doJSON("GET", "/api/auth/plugins", nil)
+	st, plugins = doJSON("GET", "/api/auth/plugins", nil)
 	if st != 200 || plugins["plugins"] == nil {
 		t.Fatalf("unexpected /api/auth/plugins: %d %v", st, plugins)
 	}
-	st, health := doJSON("GET", "/api/workbench/health", nil)
+	st, health = doJSON("GET", "/api/workbench/health", nil)
 	if st != 200 || health["config_ok"] != true || health["version"] == nil {
 		t.Fatalf("unexpected /api/workbench/health: %d %v", st, health)
 	}

@@ -14,6 +14,7 @@ import (
 
 	"nowt/internal/platform"
 	"github.com/charmbracelet/lipgloss"
+	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/rivo/uniseg"
 )
 
@@ -676,17 +677,35 @@ func (m *InputModel) UpdateHistorySearch() {
 	}
 }
 
-// RenderLines renders the composer prompt, cursor, shell border if !/!!, and any popup.
+// ComposerMeta carries the styled attributes shown below the composer prompt.
+type ComposerMeta struct {
+	Mode     string
+	Model    string
+	Provider string
+	Effort   string
+	Extra    string
+}
+
+func (cm ComposerMeta) Empty() bool {
+	return cm.Mode == "" && cm.Model == "" && cm.Provider == "" && cm.Effort == "" && cm.Extra == ""
+}
+
+// RenderLines renders the composer card with a right-hand accent bar and completion popup.
 func (m *InputModel) RenderLines(width int, p Palette, placeholder string, focused bool) []string {
+	return m.RenderLinesWithMeta(width, p, placeholder, focused, ComposerMeta{})
+}
+
+// RenderLinesWithMeta renders the composer card with a blank spacer row and styled model attributes underneath.
+func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder string, focused bool, meta ComposerMeta) []string {
 	if width < 20 {
 		width = 20
 	}
 	isShell := m.IsShellInput()
-	ruleCol := p.Rule
+	barCol := p.Code
 	promptCol := p.Accent
-	promptGlyph := "❯ "
+	promptGlyph := ""
 	if isShell {
-		ruleCol = p.Shell
+		barCol = p.Shell
 		promptCol = p.Shell
 		promptGlyph = "! "
 	}
@@ -694,10 +713,41 @@ func (m *InputModel) RenderLines(width int, p Palette, placeholder string, focus
 		promptGlyph = ": "
 	}
 
-	rule := StyleFG(ruleCol).Render(strings.Repeat("─", width))
-	cursorStyle := lipgloss.NewStyle().Reverse(true)
-	textStyle := StyleFG(p.Text)
-	tokStyle := StyleFGBold(p.Code)
+	bandBG := lipgloss.Color(p.Band)
+	bandStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Text))
+	dimBandStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Dim))
+	glyphStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(promptCol)).Bold(true)
+	tokStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Code)).Bold(true)
+	cursorStyle := lipgloss.NewStyle().Background(lipgloss.Color(p.Text)).Foreground(bandBG)
+	topBar := lipgloss.NewStyle().Foreground(lipgloss.Color(barCol)).Render("▖")
+	lhsBar := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(barCol)).Render("▌")
+	botBar := lipgloss.NewStyle().Foreground(lipgloss.Color(barCol)).Render("▘")
+
+	cardW := width - 2
+	if cardW < 16 {
+		cardW = width
+	}
+	leftMargin := ""
+	if width-cardW >= 2 {
+		leftMargin = " "
+	}
+	innerTotal := cardW - 1 // reserve 1 cell for lhsBar
+	contentW := innerTotal - 4
+	if contentW < 10 {
+		contentW = 10
+	}
+	topRow := leftMargin + topBar + lipgloss.NewStyle().Foreground(bandBG).Render(strings.Repeat("▄", innerTotal))
+	spacerRow := leftMargin + lhsBar + bandStyle.Render(strings.Repeat(" ", innerTotal))
+	botRow := leftMargin + botBar + lipgloss.NewStyle().Foreground(bandBG).Render(strings.Repeat("▀", innerTotal))
+
+	renderCardRow := func(prefixStyled string, prefixW int, contentStyled string) string {
+		used := 2 + prefixW + xansi.StringWidth(contentStyled)
+		fill := innerTotal - used
+		if fill < 0 {
+			fill = 0
+		}
+		return leftMargin + lhsBar + bandStyle.Render("  ") + prefixStyled + contentStyled + bandStyle.Render(strings.Repeat(" ", fill))
+	}
 
 	var body []string
 	if m.HistSearchActive {
@@ -705,46 +755,56 @@ func (m *InputModel) RenderLines(width int, p Palette, placeholder string, focus
 		if m.HistSearchIdx >= 0 && m.HistSearchIdx < len(m.HistSearchHits) {
 			hit = m.HistSearchHits[m.HistSearchIdx]
 		}
-		line := StyleFGBold(p.Accent).Render("(reverse-i-search) `"+m.HistSearchQuery+"`: ") + textStyle.Render(hit)
-		body = append(body, " "+line)
+		label := "(reverse-i-search) `" + m.HistSearchQuery + "`: "
+		lblStyled := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Accent)).Bold(true).Render(label)
+		body = append(body, renderCardRow(lblStyled, xansi.StringWidth(label), bandStyle.Render(truncateLabel(hit, maxInt(8, contentW-xansi.StringWidth(label))))))
 	} else if len(m.Runes) == 0 {
-		lead := StyleFGBold(promptCol).Render(promptGlyph)
+		pref := ""
+		prefW := 0
+		if promptGlyph != "" {
+			pref = glyphStyle.Render(promptGlyph)
+			prefW = xansi.StringWidth(promptGlyph)
+		}
+		ph := truncateLabel(placeholder, maxInt(8, contentW-prefW-1))
+		var line strings.Builder
 		if focused {
-			lead += cursorStyle.Render(" ") + StyleFG(p.Dim).Render(placeholder)
-		} else {
-			lead += StyleFG(p.Dim).Render(placeholder)
+			line.WriteString(cursorStyle.Render(" "))
 		}
-		body = append(body, " "+lead)
+		line.WriteString(dimBandStyle.Render(ph))
+		body = append(body, renderCardRow(pref, prefW, line.String()))
 	} else {
-		// Split runes into display lines with cursor highlight and token styling.
-		contentW := width - 4
-		if contentW < 10 {
-			contentW = 10
-		}
 		rawLines := strings.Split(string(m.Runes), "\n")
 		runeOffset := 0
+		prefW := xansi.StringWidth(promptGlyph)
+		availW := maxInt(8, contentW-prefW)
 		for li, raw := range rawLines {
-			prefix := "   "
-			if li == 0 {
-				prefix = " " + StyleFGBold(promptCol).Render(promptGlyph)
+			pref := ""
+			if li == 0 && promptGlyph != "" {
+				pref = glyphStyle.Render(promptGlyph)
+			} else if prefW > 0 {
+				pref = bandStyle.Render(strings.Repeat(" ", prefW))
 			}
 			lineRunes := []rune(raw)
-			wrapped := wrapComposerLine(lineRunes, runeOffset, m.Pos, contentW, focused, textStyle, tokStyle, m.Tokens, cursorStyle)
+			wrapped := wrapComposerLine(lineRunes, runeOffset, m.Pos, availW, focused, bandStyle, tokStyle, m.Tokens, cursorStyle)
 			for wi, wl := range wrapped {
-				if wi == 0 {
-					body = append(body, prefix+wl)
-				} else {
-					body = append(body, "   "+wl)
+				rowPref := pref
+				if wi > 0 && prefW > 0 {
+					rowPref = bandStyle.Render(strings.Repeat(" ", prefW))
 				}
+				body = append(body, renderCardRow(rowPref, prefW, wl))
 			}
 			runeOffset += len(lineRunes) + 1
 		}
 	}
 
 	var out []string
-	out = append(out, rule)
+	out = append(out, topRow)
 	out = append(out, body...)
-	out = append(out, rule)
+	if !meta.Empty() {
+		out = append(out, spacerRow)
+		out = append(out, renderCardRow("", 0, renderComposerMeta(meta, p, bandBG, isShell, maxInt(8, contentW))))
+	}
+	out = append(out, botRow)
 
 	if len(m.Completions) > 0 {
 		maxShow := 8
@@ -775,6 +835,70 @@ func (m *InputModel) RenderLines(width int, p Palette, placeholder string, focus
 		}
 	}
 	return out
+}
+
+func renderComposerMeta(meta ComposerMeta, p Palette, bandBG lipgloss.Color, isShell bool, maxW int) string {
+	dimSt := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Dim))
+	modelSt := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Text))
+	modeCol := p.Code
+	if isShell {
+		modeCol = p.Shell
+	}
+	modeSt := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(modeCol))
+	effortSt := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Warn))
+
+	var plain strings.Builder
+	var styled strings.Builder
+	appendSeg := func(txt string, st lipgloss.Style) {
+		if txt == "" {
+			return
+		}
+		curW := xansi.StringWidth(plain.String())
+		rem := maxW - curW
+		if rem <= 0 {
+			return
+		}
+		if xansi.StringWidth(txt) > rem {
+			txt = truncateLabel(txt, rem)
+		}
+		plain.WriteString(txt)
+		styled.WriteString(st.Render(txt))
+	}
+
+	wrote := false
+	if meta.Mode != "" {
+		appendSeg(meta.Mode, modeSt)
+		wrote = true
+	}
+	if meta.Model != "" || meta.Provider != "" {
+		if wrote {
+			appendSeg(" · ", dimSt)
+		}
+		if meta.Model != "" {
+			appendSeg(meta.Model, modelSt)
+		}
+		if meta.Provider != "" {
+			if meta.Model != "" {
+				appendSeg(" ", dimSt)
+			}
+			appendSeg(meta.Provider, dimSt)
+		}
+		wrote = true
+	}
+	if meta.Effort != "" {
+		if wrote {
+			appendSeg(" · ", dimSt)
+		}
+		appendSeg(meta.Effort, effortSt)
+		wrote = true
+	}
+	if meta.Extra != "" {
+		if wrote {
+			appendSeg(" · ", dimSt)
+		}
+		appendSeg(meta.Extra, dimSt)
+	}
+	return styled.String()
 }
 
 func wrapComposerLine(runes []rune, lineStartPos, cursorPos, contentW int, focused bool, textStyle, tokStyle lipgloss.Style, tokens map[string]PlaceholderToken, cursorStyle lipgloss.Style) []string {

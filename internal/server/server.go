@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -36,7 +35,6 @@ import (
 	fhruntime "nowt/internal/runtime"
 	"nowt/internal/session"
 	"nowt/internal/usercommands"
-	"nowt/internal/web"
 	"nowt/internal/workbench"
 )
 
@@ -57,12 +55,6 @@ var (
 	pictureRe = regexp.MustCompile(`^\d{4}\.(png|jpg|gif|webp)$`)
 	shaHexRe  = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 	pageCmds  = []string{"new", "model", "effort", "diff", "undo", "rewind", "context", "rename", "export", "copy", "mcp", "skills", "login", "settings", "help", "pin", "archive"}
-	staticTypes = map[string]string{
-		".html": "text/html; charset=utf-8",
-		".js":   "text/javascript; charset=utf-8",
-		".css":  "text/css; charset=utf-8",
-		".svg":  "image/svg+xml",
-	}
 	previewExts = map[string]bool{".pdf": true, ".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".tif": true, ".tiff": true, ".bmp": true, ".heic": true}
 	openExts    = map[string]bool{".pdf": true, ".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".tif": true, ".tiff": true, ".bmp": true, ".heic": true, ".txt": true, ".md": true, ".csv": true, ".tsv": true, ".json": true, ".log": true, ".rtf": true, ".docx": true, ".xlsx": true, ".pptx": true, ".odt": true, ".ods": true, ".odp": true, ".svg": true}
 	editorExts  = map[string]bool{".txt": true, ".md": true, ".markdown": true, ".json": true, ".jsonl": true, ".log": true, ".csv": true, ".tsv": true, ".yaml": true, ".yml": true, ".toml": true, ".ini": true, ".cfg": true, ".xml": true, ".svg": true, ".css": true, ".scss": true, ".less": true, ".js": true, ".mjs": true, ".cjs": true, ".jsx": true, ".ts": true, ".tsx": true, ".py": true, ".pyi": true, ".rb": true, ".go": true, ".rs": true, ".java": true, ".c": true, ".h": true, ".cpp": true, ".hpp": true, ".cs": true, ".swift": true, ".kt": true, ".sh": true, ".bash": true, ".zsh": true, ".sql": true, ".r": true, ".vue": true, ".svelte": true, ".html": true, ".htm": true, ".xhtml": true}
@@ -90,7 +82,7 @@ type ticketEntry struct {
 	expires time.Time
 }
 
-// Hub owns the server token, open session controllers, workbench, and embedded assets.
+// Hub owns the server token, open session controllers, and workbench state.
 type Hub struct {
 	cwd          string
 	Token        string
@@ -245,9 +237,6 @@ func (h *Hub) TicketAllows(ticket, path string) bool {
 	scope := ent.scope
 	h.mu.Unlock()
 
-	if scope == "/api/workbench/bootstrap.js" {
-		return path == scope
-	}
 	if strings.HasPrefix(scope, "/api/sessions/") && strings.HasSuffix(scope, "/") && strings.HasPrefix(path, scope) {
 		rest := strings.TrimPrefix(path, scope)
 		first, _, _ := strings.Cut(rest, "/")
@@ -534,12 +523,6 @@ type Server struct {
 	Listener net.Listener
 	Addr     string
 	URL      string
-	static   map[string]staticFile
-}
-
-type staticFile struct {
-	data        []byte
-	contentType string
 }
 
 func NewServer(cwd string, port int) (*Server, error) {
@@ -551,35 +534,11 @@ func NewServer(cwd string, port int) (*Server, error) {
 	actualPort := ln.Addr().(*net.TCPAddr).Port
 	hub.Port = actualPort
 
-	staticMap := map[string]staticFile{}
-	_ = fs.WalkDir(web.Assets, "assets", func(p string, d fs.DirEntry, wErr error) error {
-		if wErr != nil || d.IsDir() {
-			return nil
-		}
-		ext := strings.ToLower(filepath.Ext(p))
-		ct, ok := staticTypes[ext]
-		if !ok {
-			return nil
-		}
-		raw, rErr := web.Assets.ReadFile(p)
-		if rErr != nil {
-			return nil
-		}
-		name := filepath.Base(p)
-		route := "/" + name
-		if name == "index.html" {
-			route = "/"
-		}
-		staticMap[route] = staticFile{data: raw, contentType: ct}
-		return nil
-	})
-
 	s := &Server{
 		Hub:      hub,
 		Listener: ln,
 		Addr:     ln.Addr().String(),
-		URL:      fmt.Sprintf("http://127.0.0.1:%d/?token=%s", actualPort, hub.Token),
-		static:   staticMap,
+		URL:      fmt.Sprintf("http://127.0.0.1:%d", actualPort),
 	}
 	s.HTTP = &http.Server{
 		Handler:           s,
@@ -665,30 +624,8 @@ func (s *Server) handleGET(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if sf, ok := s.static[p]; ok {
-		if p == "/" {
-			if tok := r.URL.Query().Get("token"); tok != "" {
-				if subtle.ConstantTimeCompare([]byte(tok), []byte(s.Hub.Token)) != 1 {
-					http.Error(w, "This link is not valid for the running server.", http.StatusForbidden)
-					return
-				}
-			}
-			theme, _ := session.LoadSettings()["web_theme"].(string)
-			data := sf.data
-			if theme == "light" || theme == "dark" {
-				data = bytes.Replace(data, []byte(`<html lang="en">`), []byte(`<html lang="en" data-theme="`+theme+`">`), 1)
-			}
-			s.replyBytes(w, http.StatusOK, data, sf.contentType, map[string]string{
-				"Content-Security-Policy": "default-src 'self'; img-src 'self' data: blob: https://www.google.com https://*.gstatic.com; frame-src 'self' blob: http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'",
-			})
-			return
-		}
-		s.replyBytes(w, http.StatusOK, sf.data, sf.contentType, nil)
-		return
-	}
-
 	if !s.allowed(r, false) {
-		http.Error(w, "Open Nowt with the address `nowt web` printed; this one carries no sign-in.", http.StatusForbidden)
+		http.Error(w, "Unauthorized: provide a valid Bearer token or ticket.", http.StatusForbidden)
 		return
 	}
 
@@ -704,12 +641,6 @@ func (s *Server) handleGET(w http.ResponseWriter, r *http.Request) {
 		scope := q["scope"]
 		ticket := s.Hub.IssueTicket(scope, q["held"])
 		s.replyJSON(w, http.StatusOK, map[string]any{"ticket": ticket, "expires_in": TicketTTL.Seconds()})
-		return
-	}
-	if len(parts) == 3 && parts[0] == "api" && parts[1] == "workbench" && parts[2] == "bootstrap.js" {
-		b, _ := json.Marshal(workbench.ReadUIState())
-		js := "window.nowtSavedState=" + strings.ReplaceAll(string(b), "<", `\u003c`) + ";"
-		s.replyBytes(w, http.StatusOK, []byte(js), "text/javascript; charset=utf-8", nil)
 		return
 	}
 	if len(parts) == 3 && parts[0] == "api" && parts[1] == "workbench" {
@@ -1057,7 +988,7 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, c *control
 
 func (s *Server) handlePOST(w http.ResponseWriter, r *http.Request) {
 	if !s.allowed(r, true) {
-		s.replyJSON(w, 403, map[string]any{"error": "This request did not come from Nowt's own page.", "code": "forbidden"})
+		s.replyJSON(w, 403, map[string]any{"error": "Forbidden: invalid origin or missing Bearer token.", "code": "forbidden"})
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, BodyMax)

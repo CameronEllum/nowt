@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +54,7 @@ var BuiltinSlashCommands = []SlashCommandSpec{
 	{Name: "mcp", Description: "Inspect MCP server connection status & tools", BusyOK: false},
 	{Name: "skills", Description: "List discovered skills in home & workspace", BusyOK: true},
 	{Name: "theme", Description: "Switch theme: dark, light, or auto", BusyOK: true},
+	{Name: "width", Description: "Set max conversation line width (N, off, or default)", BusyOK: true},
 	{Name: "math", Description: "Configure LaTeX math mode (auto/unicode/sixel/kitty)", BusyOK: true},
 	{Name: "vim", Description: "Toggle Vi composer keybindings", BusyOK: true},
 	{Name: "mouse", Description: "Toggle mouse wheel & drag selection capture", BusyOK: true},
@@ -180,6 +182,45 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 			m.Doc.AppendNotice("Mouse capture enabled (drag to copy, wheel to scroll).", true)
 		} else {
 			m.Doc.AppendNotice("Mouse capture disabled (terminal native selection active).", true)
+		}
+		return nil
+
+	case "width":
+		arg := strings.ToLower(strings.TrimSpace(args))
+		if arg == "" {
+			cur := fmt.Sprintf("%d chars", m.MaxLineWidth)
+			if m.MaxLineWidth <= 0 {
+				cur = "unlimited (full terminal width)"
+			}
+			m.Doc.AppendNotice(fmt.Sprintf("Max line width: %s (active: %d cols). Usage: /width <N|off|default>", cur, m.docWidth()), true)
+			m.followBottom()
+			return nil
+		}
+		var next int
+		switch arg {
+		case "off", "none", "full", "unlimited", "0":
+			next = 0
+		case "default", "reset":
+			next = fhruntime.DefaultMaxLineWidth
+		default:
+			n, convErr := strconv.Atoi(arg)
+			if convErr != nil || n < 24 || n > 1000 {
+				m.Doc.AppendNotice("Usage: /width <24..1000|off|default>", false)
+				m.followBottom()
+				return nil
+			}
+			next = n
+		}
+		m.MaxLineWidth = next
+		_ = session.SaveSetting("max_line_width", next)
+		m.Agent.SetCfg("max_line_width", next)
+		session.SaveSessionSetting(m.Agent.CfgSnapshot(), "max_line_width", next)
+		m.Doc.Reflow(m.docWidth())
+		m.followBottom()
+		if next == 0 {
+			m.Doc.AppendNotice("Max line width disabled (using full terminal width).", true)
+		} else {
+			m.Doc.AppendNotice(fmt.Sprintf("Max line width set to %d chars.", next), true)
 		}
 		return nil
 
