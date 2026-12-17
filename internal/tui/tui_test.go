@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -467,11 +469,25 @@ func TestBracketedPasteAndSlashCompletionCaching(t *testing.T) {
 		t.Fatalf("unexpected composer value: %q", m.Input.Value())
 	}
 
-	// Typing a leading / populates and caches slash completions.
+	// Typing a leading / populates and caches slash completions without dumping a list or shifting composer height.
 	m.Input.Clear()
+	baseHeight := len(m.Input.RenderLines(60, DarkPalette, "Ask", true))
 	m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	if !m.slashCompsValid || len(m.slashComps) == 0 || m.Input.CompKind != "slash" {
 		t.Fatalf("expected cached slash completions on leading '/', valid=%v count=%d kind=%q", m.slashCompsValid, len(m.slashComps), m.Input.CompKind)
+	}
+	if len(m.Input.Completions) != 0 {
+		t.Fatalf("expected no visible completions on bare '/', got %+v", m.Input.Completions)
+	}
+	if h := len(m.Input.RenderLines(60, DarkPalette, "Ask", true)); h != baseHeight {
+		t.Fatalf("expected composer height unchanged on bare '/', want %d got %d", baseHeight, h)
+	}
+	// Typing query runes after '/' starts fuzzy matching.
+	for _, r := range "snd" {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if len(m.Input.Completions) == 0 || m.Input.Completions[0].Label != "/sound" {
+		t.Fatalf("expected fuzzy slash match '/sound' for '/snd', got %+v", m.Input.Completions)
 	}
 
 	// Bracketed paste collapses large content into an atomic token and preserves newlines on Expand.
@@ -712,6 +728,34 @@ func TestMaxLineWidthConfigAndSlashCommand(t *testing.T) {
 			t.Fatalf("expected wrapped conversation line <= 120 cols, got %d (%q)", w, xansi.Strip(ln))
 		}
 	}
+
+	// Verify user prompt card & composer panels stretch across 200-col viewport while wrapping text <= 120 cols.
+	uID := m.Doc.AppendUserBand(long150, 1)
+	var userBlk *LogBlock
+	for _, b := range m.Doc.Blocks {
+		if b.ID == uID {
+			userBlk = b
+		}
+	}
+	if userBlk == nil || len(userBlk.Styled) < 5 {
+		t.Fatalf("expected multi-line wrapped user card, got %+v", userBlk)
+	}
+	if got := xansi.StringWidth(userBlk.Styled[1]); got != 199 {
+		t.Fatalf("expected user panel top edge to stretch across 200-col terminal (199 with left margin), got %d", got)
+	}
+	for _, pl := range userBlk.PlainLines {
+		if w := xansi.StringWidth(pl); w > 120 {
+			t.Fatalf("expected wrapped user card text <= 120 cols, got %d (%q)", w, pl)
+		}
+	}
+	m.Input.SetValue(long150)
+	compLines, _, _, _ = m.layoutChrome()
+	if len(compLines) < 7 {
+		t.Fatalf("expected 150-char composer text to wrap across 2+ body rows at max_line_width=120, got %d rows", len(compLines))
+	}
+	if got := xansi.StringWidth(compLines[2]); got != 199 {
+		t.Fatalf("expected composer body row panel to stretch across 200-col terminal (199), got %d", got)
+	}
 }
 
 func TestUIImprovementsPalettesPaletteModalActivityAndClickExpand(t *testing.T) {
@@ -802,10 +846,17 @@ func TestNotifySoundConfigAndCommand(t *testing.T) {
 	if m.NotifySound {
 		t.Fatalf("expected Model.NotifySound default to be false")
 	}
+	if m.NotifySoundVolume != 50 {
+		t.Fatalf("expected Model.NotifySoundVolume default to be 50, got %d", m.NotifySoundVolume)
+	}
 
-	var played []bool
-	m.soundPlayer = func(ok bool) {
-		played = append(played, ok)
+	type soundCall struct {
+		ok  bool
+		vol int
+	}
+	var played []soundCall
+	m.soundPlayer = func(ok bool, vol int) {
+		played = append(played, soundCall{ok: ok, vol: vol})
 	}
 
 	// Interrupted turns must never ring, even when enabled later.
@@ -818,11 +869,11 @@ func TestNotifySoundConfigAndCommand(t *testing.T) {
 	// Completed turn plays ok=true; error turn plays ok=false.
 	m.Update(turnDoneMsg{Status: "replied", Summary: "done"})
 	m.Update(turnDoneMsg{Status: "error", Summary: "boom"})
-	if len(played) != 2 || !played[0] || played[1] {
+	if len(played) != 2 || !played[0].ok || played[1].ok || played[0].vol != 50 {
 		t.Fatalf("unexpected soundPlayer calls for turnDoneMsg: %v", played)
 	}
 
-	// Reset and verify /sound off and /sound on persist globally and play preview on enable.
+	// Reset and verify /sound off, /sound on, and /sound <N> persist globally and play preview.
 	played = nil
 	m.handleSlashCommand("/sound off")
 	if m.NotifySound || m.CopyToast != "Audio notifications disabled" {
@@ -842,13 +893,150 @@ func TestNotifySoundConfigAndCommand(t *testing.T) {
 	}
 
 	m.handleSlashCommand("/sound on")
-	if !m.NotifySound || m.CopyToast != "Audio notifications enabled" {
+	if !m.NotifySound || m.CopyToast != "Audio notifications enabled (50%)" {
 		t.Fatalf("expected /sound on to enable and toast, got enabled=%v toast=%q", m.NotifySound, m.CopyToast)
 	}
-	if len(played) != 1 || !played[0] {
-		t.Fatalf("expected /sound on preview chime, got %v", played)
+	if len(played) != 1 || !played[0].ok || played[0].vol != 50 {
+		t.Fatalf("expected /sound on preview chime at 50, got %v", played)
 	}
 	if saved, ok := session.LoadSettings()["notify_sound"].(bool); !ok || !saved {
 		t.Fatalf("expected persisted notify_sound=true, got %v (present=%v)", saved, ok)
+	}
+
+	// Numeric /sound <volume> sets volume, persists it, enables sound, and previews at that volume.
+	played = nil
+	m.handleSlashCommand("/sound 25")
+	if !m.NotifySound || m.NotifySoundVolume != 25 || m.CopyToast != "Audio notifications: 25%" {
+		t.Fatalf("expected /sound 25 to set volume=25, got enabled=%v vol=%d toast=%q", m.NotifySound, m.NotifySoundVolume, m.CopyToast)
+	}
+	if len(played) != 1 || !played[0].ok || played[0].vol != 25 {
+		t.Fatalf("expected preview chime at volume 25, got %v", played)
+	}
+	if gotVol := fhruntime.CfgInt(session.LoadSettings(), "notify_sound_volume", -1); gotVol != 25 {
+		t.Fatalf("expected persisted notify_sound_volume=25, got %d", gotVol)
+	}
+
+	// /sound 0 turns notifications off without clobbering the stored volume.
+	m.handleSlashCommand("/sound 0")
+	if m.NotifySound || m.NotifySoundVolume != 25 || m.CopyToast != "Audio notifications disabled" {
+		t.Fatalf("expected /sound 0 to disable while preserving volume=25, got enabled=%v vol=%d toast=%q", m.NotifySound, m.NotifySoundVolume, m.CopyToast)
+	}
+}
+
+func TestBusySteerAndQueueModes(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	t.Setenv("OPENAI_API_KEY", "test-key")
+
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	m.Width, m.Height = 120, 30
+	if m.BusyMode != "queue" {
+		t.Fatalf("expected default BusyMode=queue, got %q", m.BusyMode)
+	}
+	if meta := m.composerMeta(ag.CfgSnapshot()); !strings.Contains(meta.Extra, "queue") {
+		t.Fatalf("expected queue mode visible in composerMeta.Extra, got %q", meta.Extra)
+	}
+
+	// Queue mode while busy: holds prompts in m.QueuedPrompts instead of Agent inbox,
+	// shows hint in activity line, auto-dispatches on reply, and defers sound until drained.
+	m.NotifySound = true
+	var played []bool
+	m.soundPlayer = func(ok bool, _ int) { played = append(played, ok) }
+	m.Busy = true
+	m.TurnStart = time.Now()
+	m.TurnCount = 1
+	act := xansi.Strip(strings.Join(m.renderActivity(), "\n"))
+	if !strings.Contains(act, "Enter queues") {
+		t.Fatalf("expected 'Enter queues' in busy activity line, got %q", act)
+	}
+
+	m.submitMessage("queued follow-up 1", nil)
+	m.submitMessage("queued follow-up 2", nil)
+	if len(m.QueuedPrompts) != 2 || m.Agent.HasPending() {
+		t.Fatalf("expected 2 TUI queued prompts and empty Agent inbox, got queued=%d pending=%v", len(m.QueuedPrompts), m.Agent.HasPending())
+	}
+	if meta := m.composerMeta(ag.CfgSnapshot()); !strings.Contains(meta.Extra, "2 queued") {
+		t.Fatalf("expected queued count in composerMeta.Extra, got %q", meta.Extra)
+	}
+
+	// First turn completes: auto-starts follow-up 1, does NOT ring yet.
+	_, cmd := m.Update(turnDoneMsg{Status: "replied", Summary: "first done"})
+	if cmd == nil || !m.Busy || len(m.QueuedPrompts) != 1 || len(played) != 0 {
+		t.Fatalf("expected follow-up 1 auto-started with 1 left and no sound yet; busy=%v queued=%d played=%v cmdNil=%v", m.Busy, len(m.QueuedPrompts), played, cmd == nil)
+	}
+	if !strings.Contains(m.Doc.PlainText(), "queued follow-up 1") {
+		t.Fatalf("expected queued follow-up 1 appended to doc, got:\n%s", m.Doc.PlainText())
+	}
+
+	// Interrupted turn pauses remaining queue; /queue clear empties it.
+	m.Update(turnDoneMsg{Status: "interrupted"})
+	if m.Busy || len(m.QueuedPrompts) != 1 || len(played) != 0 {
+		t.Fatalf("expected interrupt to pause queue without playing sound; busy=%v queued=%d played=%v", m.Busy, len(m.QueuedPrompts), played)
+	}
+	m.handleSlashCommand("/queue clear")
+	if len(m.QueuedPrompts) != 0 {
+		t.Fatalf("expected /queue clear to empty queue, got %d", len(m.QueuedPrompts))
+	}
+
+	// Final clean completion with empty queue triggers notify sound.
+	m.Busy = true
+	m.Update(turnDoneMsg{Status: "replied", Summary: "all done"})
+	if len(played) != 1 || !played[0] {
+		t.Fatalf("expected sound once queue drained, got %v", played)
+	}
+
+	// Alt+S toggles to steer mode and persists busy_submit_mode.
+	m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModAlt})
+	if m.BusyMode != "steer" {
+		t.Fatalf("expected Alt+S to toggle BusyMode=steer, got %q", m.BusyMode)
+	}
+	if saved, ok := session.LoadSettings()["busy_submit_mode"].(string); !ok || saved != "steer" {
+		t.Fatalf("expected persisted busy_submit_mode=steer, got %v (present=%v)", saved, ok)
+	}
+	if meta := m.composerMeta(ag.CfgSnapshot()); !strings.Contains(meta.Extra, "steer") {
+		t.Fatalf("expected steer mode visible in composerMeta.Extra, got %q", meta.Extra)
+	}
+
+	// Submitting while busy in steer mode pushes straight to Agent inbox and updates activity hint.
+	m.Busy = true
+	actSteer := xansi.Strip(strings.Join(m.renderActivity(), "\n"))
+	if !strings.Contains(actSteer, "Enter steers") {
+		t.Fatalf("expected 'Enter steers' in busy activity line, got %q", actSteer)
+	}
+	m.submitMessage("pivot now", nil)
+	if !m.Agent.HasPending() || len(m.QueuedPrompts) != 0 {
+		t.Fatalf("expected steer mode to push to Agent inbox immediately, pending=%v queued=%d", m.Agent.HasPending(), len(m.QueuedPrompts))
+	}
+
+	// /queue toggles back to queue mode.
+	m.handleSlashCommand("/queue")
+	if m.BusyMode != "queue" {
+		t.Fatalf("expected /queue to switch back to BusyMode=queue, got %q", m.BusyMode)
+	}
+}
+
+func TestExitSummaryRetainsTenLinesAndClearSession(t *testing.T) {
+	doc := NewLogDocument(DarkPalette, 100)
+	var lines []string
+	for i := 1; i <= 25; i++ {
+		lines = append(lines, fmt.Sprintf("reply line %02d", i))
+	}
+	doc.AppendReply("```text\n" + strings.Join(lines, "\n") + "\n```")
+
+	var outBuf, errBuf strings.Builder
+	sessDir := filepath.Join(t.TempDir(), "20261217-011200-abcd")
+	writeExitSummary(&outBuf, &errBuf, doc, sessDir)
+
+	outLines := strings.Split(strings.TrimSuffix(outBuf.String(), "\n"), "\n")
+	if len(outLines) != 10 {
+		t.Fatalf("expected 10 retained exit lines, got %d:\n%s", len(outLines), outBuf.String())
+	}
+	if strings.Contains(outBuf.String(), "reply line 15") || !strings.Contains(outBuf.String(), "reply line 16") || !strings.Contains(outBuf.String(), "reply line 25") {
+		t.Fatalf("expected lines 16..25 in exit scrollback, got:\n%s", outBuf.String())
+	}
+
+	errText := errBuf.String()
+	if !strings.HasPrefix(errText, "\nSession: 20261217-011200-abcd\n") || !strings.Contains(errText, "Resume:  nowt --resume 20261217-011200-abcd\n") || !strings.HasSuffix(errText, "\n\n") {
+		t.Fatalf("unexpected formatted session block:\n%q", errText)
 	}
 }

@@ -776,7 +776,7 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 			parts = append(parts, pm.Images...)
 			a.Items = append(a.Items, a.Provider.UserMessage(parts))
 			a.Journal("user", map[string]any{"text": pm.Text, "queued": true, "images": len(pm.Images)})
-			a.Observe("delivered", map[string]any{"text": pm.Text, "images": pm.Images})
+			a.Observe("delivered", map[string]any{"text": pm.Text, "images": pm.Images, "steered": true})
 		}
 
 		a.addMetaInt("turn", 1)
@@ -884,6 +884,7 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 
 		a.EditedPending = false
 		for _, steeredText := range resp.Steered {
+			a.Unqueue(steeredText)
 			a.Journal("user", map[string]any{"text": steeredText, "queued": true, "steered": true})
 			a.Observe("delivered", map[string]any{"text": steeredText, "steered": true})
 		}
@@ -1004,6 +1005,9 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 		a.Log(fmt.Sprintf("%s | %d tool calls | %d items", sl, len(calls), len(a.Items)))
 
 		if len(calls) == 0 && resp.Status != "incomplete" {
+			if a.HasPending() {
+				continue
+			}
 			if interactive {
 				return "replied", reply
 			}
@@ -1553,6 +1557,12 @@ func (a *Agent) Unqueue(text string) bool {
 		}
 	}
 	return false
+}
+
+func (a *Agent) HasPending() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.inbox) > 0
 }
 
 func (a *Agent) TakePending(limit int) []PendingMessage {

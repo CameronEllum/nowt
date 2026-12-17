@@ -481,9 +481,10 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 	case ModalHelp:
 		lines = append(lines, "")
 		shortcuts := [][2]string{
-			{"Enter", "Send message / queue while busy"},
+			{"Enter", "Send message (queue/steer while busy)"},
 			{"Ctrl-J / Alt-Enter", "Insert newline in composer"},
 			{"Ctrl-P", "Open command palette"},
+			{"Alt+S", "Toggle busy mode (queue / steer)"},
 			{"!cmd / !!cmd", "Run shell command (! shares output; !! private)"},
 			{"@file", "Fuzzy-complete workspace file path"},
 			{"/command", "Run slash command or skill (/width, /theme, …)"},

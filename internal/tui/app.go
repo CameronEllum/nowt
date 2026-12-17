@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -29,6 +30,18 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	xansi "github.com/charmbracelet/x/ansi"
 )
+
+type queuedPrompt struct {
+	Text   string
+	Images []map[string]any
+}
+
+func normalizeBusyMode(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), "steer") {
+		return "steer"
+	}
+	return "queue"
+}
 
 type agentEventMsg struct {
 	Kind string
@@ -113,9 +126,12 @@ type Model struct {
 	streamCachePal   string
 	streamCacheMath  string
 	streamCacheLines []string
-	ShowThinking  bool
-	MouseEnabled  bool
-	NotifySound   bool
+	ShowThinking      bool
+	MouseEnabled      bool
+	NotifySound       bool
+	NotifySoundVolume int
+	BusyMode          string
+	QueuedPrompts []queuedPrompt
 	BarKind       string
 	MaxLineWidth  int
 	ShowAllModels bool
@@ -148,7 +164,7 @@ type Model struct {
 	cachedNiceModel   string
 	cachedProvName    string
 	gitBranch         string
-	soundPlayer       func(ok bool)
+	soundPlayer       func(ok bool, volume int)
 }
 
 func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
@@ -177,12 +193,14 @@ func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
 		Height:       32,
 		Follow:       true,
 		ShowThinking: showThink,
-		MouseEnabled: mouse,
-		NotifySound:  fhruntime.CfgBool(cfg, "notify_sound", false),
+		MouseEnabled:      mouse,
+		NotifySound:       fhruntime.CfgBool(cfg, "notify_sound", false),
+		NotifySoundVolume: normalizeSoundVolume(fhruntime.CfgInt(cfg, "notify_sound_volume", platform.DefaultNotifySoundVolume)),
+		BusyMode:          normalizeBusyMode(fhruntime.CfgString(cfg, "busy_submit_mode", "queue")),
 		BarKind:      barKind,
 		MaxLineWidth: maxLineW,
 	}
-	m.Doc.Width = m.docWidth()
+	m.syncDocWidths(false)
 	m.Doc.MathMode = fhruntime.CfgString(cfg, "math_mode", "auto")
 	m.Doc.MathRendererCmd = fhruntime.CfgString(cfg, "math_renderer_cmd", "")
 	m.gitBranch = readGitBranch(cwd)
@@ -276,7 +294,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.Height < 10 {
 			m.Height = 10
 		}
-		m.Doc.Reflow(m.docWidth())
+		m.syncDocWidths(true)
 		m.clampScroll()
 		return m, nil
 
@@ -405,9 +423,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			note = msg.Err.Error()
 		}
 		m.Doc.AppendTurnClose(dur, ok, note)
-		if m.NotifySound && msg.Status != "interrupted" {
-			m.playNotifySound(ok)
-		}
 		if m.Snaps != nil && m.Snaps.Disabled == "" {
 			ch := make(chan struct{})
 			m.lastSnap = ch
@@ -415,6 +430,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				defer close(ch)
 				_, _ = m.Snaps.Checkpoint(truncateLabel(msg.Summary, 64))
 			}()
+		}
+		if ok && len(m.QueuedPrompts) > 0 {
+			next := m.QueuedPrompts[0]
+			m.QueuedPrompts = m.QueuedPrompts[1:]
+			if cmd := m.startTurn(next.Text, next.Images); cmd != nil {
+				return m, cmd
+			}
+		} else if !ok && len(m.QueuedPrompts) > 0 {
+			m.Doc.AppendNotice(fmt.Sprintf("Paused %d queued prompt(s) (/queue clear to drop).", len(m.QueuedPrompts)), false)
+		}
+		if m.NotifySound && msg.Status != "interrupted" {
+			m.playNotifySound(ok)
 		}
 		m.clampScroll()
 		return m, nil
@@ -562,6 +589,10 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 		m.Activity = "Retrying"
 	case "delivered":
 		if data["steered"] == true {
+			if txt := strings.TrimSpace(m.StreamReply.String()); txt != "" {
+				m.Doc.AppendReply(txt)
+				m.resetStreamCache()
+			}
 			if txt, _ := data["text"].(string); txt != "" {
 				m.TurnCount++
 				m.Doc.AppendUserBand(txt, m.TurnCount)
@@ -616,12 +647,20 @@ func (m *Model) showToast(msg string, ok bool, d time.Duration) tea.Cmd {
 	return tea.Tick(d, func(t time.Time) tea.Msg { return tickMsg{At: t} })
 }
 
+func normalizeSoundVolume(vol int) int {
+	if vol <= 0 {
+		return platform.DefaultNotifySoundVolume
+	}
+	return platform.ClampNotifyVolume(vol)
+}
+
 func (m *Model) playNotifySound(ok bool) {
+	vol := normalizeSoundVolume(m.NotifySoundVolume)
 	if m.soundPlayer != nil {
-		m.soundPlayer(ok)
+		m.soundPlayer(ok, vol)
 		return
 	}
-	go platform.PlayNotifySound(ok)
+	go platform.PlayNotifySoundWithVolume(ok, vol)
 }
 
 func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
@@ -961,6 +1000,9 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.openModelModal()
 		}
 		return m, nil
+
+	case "alt+s":
+		return m, m.toggleBusyMode()
 
 	case "alt+up":
 		offs := m.Doc.UserBandOffsets()
@@ -1355,11 +1397,16 @@ func (m *Model) submitMessage(text string, imgs []PlaceholderToken) tea.Cmd {
 	}
 
 	if m.Busy {
-		m.Agent.QueueMessage(text, dataParts)
-		m.followBottom()
-		return m.showToast("Queued: "+truncateLabel(text, 40), true, 2*time.Second)
+		if m.BusyMode == "steer" {
+			return m.steerMessage(text, dataParts)
+		}
+		return m.queuePrompt(text, dataParts)
 	}
 
+	return m.startTurn(text, dataParts)
+}
+
+func (m *Model) startTurn(text string, dataParts []map[string]any) tea.Cmd {
 	if prob := session.CredentialsProblem(m.Agent.Cfg); prob != "" {
 		m.Doc.AppendNotice(prob+" Run /login to sign in.", false)
 		m.followBottom()
@@ -1383,6 +1430,39 @@ func (m *Model) submitMessage(text string, imgs []PlaceholderToken) tea.Cmd {
 			Dur:     time.Since(start),
 		}
 	})
+}
+
+func (m *Model) queuePrompt(text string, dataParts []map[string]any) tea.Cmd {
+	m.QueuedPrompts = append(m.QueuedPrompts, queuedPrompt{Text: text, Images: dataParts})
+	m.followBottom()
+	return m.showToast(fmt.Sprintf("Queued (%d): %s", len(m.QueuedPrompts), truncateLabel(text, 36)), true, 2*time.Second)
+}
+
+func (m *Model) steerMessage(text string, dataParts []map[string]any) tea.Cmd {
+	m.Agent.QueueMessage(text, dataParts)
+	m.followBottom()
+	return m.showToast("Steering: "+truncateLabel(text, 40), true, 2*time.Second)
+}
+
+func (m *Model) setBusyMode(mode, source string) tea.Cmd {
+	m.BusyMode = normalizeBusyMode(mode)
+	_ = session.SaveSetting("busy_submit_mode", m.BusyMode)
+	session.SaveSessionSetting(m.Agent.Cfg, "busy_submit_mode", m.BusyMode)
+	msg := "Busy mode: queue"
+	if m.BusyMode == "steer" {
+		msg = "Busy mode: steer"
+	}
+	if source != "" {
+		msg += " (" + source + ")"
+	}
+	return m.showToast(msg, true, 2*time.Second)
+}
+
+func (m *Model) toggleBusyMode() tea.Cmd {
+	if m.BusyMode == "steer" {
+		return m.setBusyMode("queue", "Alt+S")
+	}
+	return m.setBusyMode("steer", "Alt+S")
 }
 
 func (m *Model) View() tea.View {
@@ -1481,7 +1561,17 @@ func (m *Model) renderActivity() []string {
 			turnPart = fmt.Sprintf("turn %d · ", m.TurnCount)
 		}
 		el := FormatDuration(time.Since(m.TurnStart))
-		left = " " + StyleFGBold(dotCol).Render("●") + " " + StyleFG(p.Text).Render(label) + StyleFG(p.Dim).Render(fmt.Sprintf(" · %s%s · Esc to stop", turnPart, el))
+		modeHint := "Enter queues"
+		if m.BusyMode == "steer" {
+			modeHint = "Enter steers"
+		}
+		qPart := ""
+		if len(m.QueuedPrompts) > 0 {
+			qPart = fmt.Sprintf(" · %d queued", len(m.QueuedPrompts))
+		}
+		left = " " + StyleFGBold(dotCol).Render("●") + " " + StyleFG(p.Text).Render(label) + StyleFG(p.Dim).Render(fmt.Sprintf(" · %s%s · %s%s · Esc to stop", turnPart, el, modeHint, qPart))
+	} else if len(m.QueuedPrompts) > 0 {
+		left = " " + StyleFGBold(p.Code).Render("☰") + " " + StyleFG(p.Text).Render(fmt.Sprintf("%d queued", len(m.QueuedPrompts))) + StyleFG(p.Dim).Render(fmt.Sprintf(" (%s) · /queue clear", truncateLabel(m.QueuedPrompts[0].Text, 36)))
 	}
 
 	var right string
@@ -1599,6 +1689,12 @@ func (m *Model) composerMeta(cfg map[string]any) ComposerMeta {
 		mode = "Shell"
 	}
 	var extras []string
+	if m.BusyMode != "" {
+		extras = append(extras, m.BusyMode)
+	}
+	if len(m.QueuedPrompts) > 0 {
+		extras = append(extras, fmt.Sprintf("%d queued", len(m.QueuedPrompts)))
+	}
 	if m.Doc != nil && m.Doc.CommandLevel == CommandsHidden {
 		extras = append(extras, "cmds hidden")
 	}
@@ -1910,6 +2006,21 @@ func (m *Model) renderedStreamLines() []string {
 	return out
 }
 
+func (m *Model) syncDocWidths(reflow bool) {
+	docW := m.docWidth()
+	panelW := m.Width
+	if panelW < 24 {
+		panelW = 24
+	}
+	m.Input.MaxTextWidth = m.MaxLineWidth
+	if reflow {
+		m.Doc.ReflowWithPanel(docW, panelW)
+		return
+	}
+	m.Doc.Width = docW
+	m.Doc.PanelWidth = panelW
+}
+
 func (m *Model) docWidth() int {
 	w := m.Width
 	if w < 24 {
@@ -1929,6 +2040,20 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+const exitScrollbackLines = 10
+
+func writeExitSummary(out, errW io.Writer, doc *LogDocument, sessDir string) {
+	if doc != nil {
+		if sb := strings.TrimSpace(doc.ScrollbackPlain(exitScrollbackLines)); sb != "" {
+			_, _ = fmt.Fprintln(out, sb)
+		}
+	}
+	if strings.TrimSpace(sessDir) != "" {
+		id := filepath.Base(sessDir)
+		_, _ = fmt.Fprintf(errW, "\nSession: %s\nPath:    %s\nResume:  nowt --resume %s\n\n", id, sessDir, id)
+	}
 }
 
 // RunInteractive launches the full-screen Bubble Tea TUI for interactive sessions.
@@ -2043,11 +2168,7 @@ func RunInteractive(opts cli.RunOptions) int {
 		return 1
 	}
 
-	// Preserve conversation scrollback outside alt-screen (up to 5,000 lines).
-	if sb := strings.TrimSpace(m.Doc.ScrollbackPlain(5000)); sb != "" {
-		fmt.Println(sb)
-	}
-	// The session the user was in (it may have changed via /resume or fork).
-	cli.PrintSession(os.Stderr, m.SessDir)
+	// Preserve the trailing conversation lines outside alt-screen and report the session clearly.
+	writeExitSummary(os.Stdout, os.Stderr, m.Doc, m.SessDir)
 	return 0
 }

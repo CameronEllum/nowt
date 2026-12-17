@@ -168,6 +168,50 @@ func subseqMatch(hay, needle string) bool {
 	return false
 }
 
+// matchSlashCompletions fuzzy-matches slash commands once a non-empty query follows '/'.
+// Bare '/' returns nil so the composer does not pop open or shift up until matching begins.
+func matchSlashCompletions(slash []CompletionItem, q string) []CompletionItem {
+	if q == "" || len(slash) == 0 {
+		return nil
+	}
+	type scored struct {
+		item CompletionItem
+		tier int
+		nlen int
+		idx  int
+	}
+	var hits []scored
+	for idx, c := range slash {
+		name := strings.TrimPrefix(strings.ToLower(c.Label), "/")
+		var tier int
+		switch {
+		case strings.HasPrefix(name, q):
+			tier = 1
+		case strings.Contains(name, q):
+			tier = 2
+		case subseqMatch(name, q):
+			tier = 3
+		default:
+			continue
+		}
+		hits = append(hits, scored{item: c, tier: tier, nlen: len(name), idx: idx})
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].tier != hits[j].tier {
+			return hits[i].tier < hits[j].tier
+		}
+		if hits[i].nlen != hits[j].nlen {
+			return hits[i].nlen < hits[j].nlen
+		}
+		return hits[i].idx < hits[j].idx
+	})
+	out := make([]CompletionItem, len(hits))
+	for i, h := range hits {
+		out[i] = h.item
+	}
+	return out
+}
+
 // ProjectHistory persists recent non-secret input lines per workspace under NowtHome.
 type ProjectHistory struct {
 	Path    string
@@ -255,10 +299,11 @@ type InputModel struct {
 	Tokens      map[string]PlaceholderToken
 	NextPasteID int
 	NextImageID int
-	ViEnabled   bool
-	ViMode      string // "insert" | "normal"
-	ShellMode   bool
-	History     *ProjectHistory
+	ViEnabled    bool
+	ViMode       string // "insert" | "normal"
+	ShellMode    bool
+	MaxTextWidth int
+	History      *ProjectHistory
 
 	// Popups (completion or Ctrl-R history search)
 	Completions  []CompletionItem
@@ -589,14 +634,7 @@ func (m *InputModel) RefreshCompletions(files *FileIndex, slash []CompletionItem
 	// Check leading slash command (no newline/space yet).
 	if m.NeedsSlashCompletions() {
 		q := strings.ToLower(string(m.Runes[1:m.Pos]))
-		var hits []CompletionItem
-		for _, c := range slash {
-			name := strings.TrimPrefix(strings.ToLower(c.Label), "/")
-			if q == "" || strings.HasPrefix(name, q) || strings.Contains(name, q) {
-				hits = append(hits, c)
-			}
-		}
-		m.Completions = hits
+		m.Completions = matchSlashCompletions(slash, q)
 		m.CompKind = "slash"
 		m.CompStartPos = 0
 		if m.CompIdx >= len(m.Completions) {
@@ -736,6 +774,10 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 	if contentW < 10 {
 		contentW = 10
 	}
+	textContentW := contentW
+	if m.MaxTextWidth > 0 && m.MaxTextWidth-5 < textContentW {
+		textContentW = maxInt(10, m.MaxTextWidth-5)
+	}
 	ruleRow := leftMargin + StyleFG(p.Rule).Render(strings.Repeat("─", cardW))
 	topRow := leftMargin + topBar + lipgloss.NewStyle().Foreground(bandBG).Render(strings.Repeat("▄", innerTotal))
 	spacerRow := leftMargin + lhsBar + bandStyle.Render(strings.Repeat(" ", innerTotal))
@@ -766,7 +808,7 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 			pref = glyphStyle.Render(promptGlyph)
 			prefW = xansi.StringWidth(promptGlyph)
 		}
-		ph := truncateLabel(placeholder, maxInt(8, contentW-prefW-1))
+		ph := truncateLabel(placeholder, maxInt(8, textContentW-prefW-1))
 		var line strings.Builder
 		if focused {
 			line.WriteString(cursorStyle.Render(" "))
@@ -777,7 +819,7 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 		rawLines := strings.Split(string(m.Runes), "\n")
 		runeOffset := 0
 		prefW := xansi.StringWidth(promptGlyph)
-		availW := maxInt(8, contentW-prefW)
+		availW := maxInt(8, textContentW-prefW)
 		for li, raw := range rawLines {
 			pref := ""
 			if li == 0 && promptGlyph != "" {

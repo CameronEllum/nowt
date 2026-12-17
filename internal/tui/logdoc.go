@@ -73,6 +73,7 @@ const (
 type LogDocument struct {
 	Blocks          []*LogBlock
 	Width           int
+	PanelWidth      int
 	Palette         Palette
 	ExpandAll       bool
 	CommandLevel    int
@@ -91,10 +92,11 @@ func NewLogDocument(p Palette, width int) *LogDocument {
 		width = 80
 	}
 	return &LogDocument{
-		Palette:  p,
-		Width:    width,
-		MathMode: "auto",
-		NextID:   1,
+		Palette:    p,
+		Width:      width,
+		PanelWidth: width,
+		MathMode:   "auto",
+		NextID:     1,
 	}
 }
 
@@ -330,10 +332,21 @@ func (d *LogDocument) Reflow(width int) {
 		width = 20
 	}
 	d.Width = width
+	if d.PanelWidth < width {
+		d.PanelWidth = width
+	}
 	for _, b := range d.Blocks {
 		d.renderBlock(b)
 	}
 	d.rebuildOffsets()
+}
+
+func (d *LogDocument) ReflowWithPanel(textWidth, panelWidth int) {
+	if panelWidth < 20 {
+		panelWidth = 20
+	}
+	d.PanelWidth = panelWidth
+	d.Reflow(textWidth)
 }
 
 func (d *LogDocument) Lines() []string {
@@ -355,12 +368,23 @@ func (d *LogDocument) PlainLine(idx int) string {
 	return d.plainLines[idx]
 }
 
-// ScrollbackPlain returns up to maxLines plain lines for dumping to stdout after alt-screen exit.
+// ScrollbackPlain returns up to maxLines trailing non-blank plain lines for stdout after alt-screen exit.
 func (d *LogDocument) ScrollbackPlain(maxLines int) string {
-	if maxLines <= 0 || len(d.plainLines) <= maxLines {
-		return strings.Join(d.plainLines, "\n")
+	end := len(d.plainLines)
+	for end > 0 && strings.TrimSpace(d.plainLines[end-1]) == "" {
+		end--
 	}
-	return strings.Join(d.plainLines[len(d.plainLines)-maxLines:], "\n")
+	if end == 0 {
+		return ""
+	}
+	start := 0
+	if maxLines > 0 && end > maxLines {
+		start = end - maxLines
+	}
+	for start < end && strings.TrimSpace(d.plainLines[start]) == "" {
+		start++
+	}
+	return strings.Join(d.plainLines[start:end], "\n")
 }
 
 // UserBandOffsets returns start line indices for each user turn band (for Alt+Up / Alt+Down).
@@ -475,6 +499,10 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 	if w < 24 {
 		w = 24
 	}
+	panelW := d.PanelWidth
+	if panelW < w {
+		panelW = w
+	}
 	replyPad := "  "
 	contentW := w - 4
 	if contentW < 16 {
@@ -506,13 +534,16 @@ func (d *LogDocument) renderBlock(b *LogBlock) {
 		midBar := lipgloss.NewStyle().Background(bandBG).Foreground(barFG).Render("▌")
 		botBar := lipgloss.NewStyle().Foreground(barFG).Render("▘")
 
-		cardW := w - 2 // 1-col breathing margin left & right
+		cardW := panelW - 2 // 1-col breathing margin left & right across full viewport
 		leftMargin := " "
 		if cardW < 12 {
-			cardW = w
+			cardW = panelW
 			leftMargin = ""
 		}
-		innerMax := cardW - 5 // "▌" + "  " + text + "  "
+		innerMax := w - 5 // wrap text at max_line_width while panel stretches to panelW
+		if innerMax > cardW-3 {
+			innerMax = cardW - 3
+		}
 		if innerMax < 8 {
 			innerMax = 8
 		}

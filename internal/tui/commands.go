@@ -58,7 +58,9 @@ var BuiltinSlashCommands = []SlashCommandSpec{
 	{Name: "math", Description: "Configure LaTeX math mode (auto/unicode/sixel/kitty)", BusyOK: true},
 	{Name: "vim", Description: "Toggle Vi composer keybindings", BusyOK: true},
 	{Name: "mouse", Description: "Toggle mouse wheel & drag selection capture", BusyOK: true},
-	{Name: "sound", Description: "Toggle audio notification on completed turn (on/off)", BusyOK: true},
+	{Name: "sound", Description: "Toggle audio notification or set volume (on/off/0-100)", BusyOK: true},
+	{Name: "steer", Description: "Switch busy mode to steer mid-turn (or /steer <msg>)", BusyOK: true},
+	{Name: "queue", Description: "Switch busy mode to queue after turn (or clear / <msg>)", BusyOK: true},
 	{Name: "help", Description: "Show keyboard shortcuts & slash commands", BusyOK: true},
 	{Name: "quit", Description: "Exit Nowt", BusyOK: true},
 }
@@ -182,30 +184,77 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 
 	case "sound":
 		arg := strings.ToLower(strings.TrimSpace(args))
+		argNum := strings.TrimSuffix(arg, "%")
 		next := !m.NotifySound
+		volChanged := false
 		switch arg {
 		case "":
-		case "on", "true", "1", "enable", "enabled":
+		case "on", "true", "enable", "enabled":
 			next = true
-		case "off", "false", "0", "disable", "disabled":
+		case "off", "false", "disable", "disabled":
 			next = false
 		default:
+			if v, err := strconv.Atoi(argNum); err == nil && v >= 0 && v <= 100 {
+				if v == 0 {
+					next = false
+				} else {
+					m.NotifySoundVolume = v
+					_ = session.SaveSetting("notify_sound_volume", v)
+					m.Agent.SetCfg("notify_sound_volume", v)
+					session.SaveSessionSetting(m.Agent.CfgSnapshot(), "notify_sound_volume", v)
+					next = true
+					volChanged = true
+				}
+				break
+			}
 			state := "off"
 			if m.NotifySound {
 				state = "on"
 			}
-			m.Doc.AppendNotice(fmt.Sprintf("Audio notifications: %s. Usage: /sound [on|off]", state), false)
+			m.Doc.AppendNotice(fmt.Sprintf("Audio notifications: %s (volume %d%%). Usage: /sound [on|off|0-100]", state, normalizeSoundVolume(m.NotifySoundVolume)), false)
 			m.followBottom()
 			return nil
 		}
 		m.NotifySound = next
 		_ = session.SaveSetting("notify_sound", m.NotifySound)
-		session.SaveSessionSetting(m.Agent.Cfg, "notify_sound", m.NotifySound)
+		m.Agent.SetCfg("notify_sound", m.NotifySound)
+		session.SaveSessionSetting(m.Agent.CfgSnapshot(), "notify_sound", m.NotifySound)
 		if m.NotifySound {
 			m.playNotifySound(true)
-			return m.showToast("Audio notifications enabled", true, 2*time.Second)
+			if volChanged {
+				return m.showToast(fmt.Sprintf("Audio notifications: %d%%", normalizeSoundVolume(m.NotifySoundVolume)), true, 2*time.Second)
+			}
+			return m.showToast(fmt.Sprintf("Audio notifications enabled (%d%%)", normalizeSoundVolume(m.NotifySoundVolume)), true, 2*time.Second)
 		}
 		return m.showToast("Audio notifications disabled", true, 2*time.Second)
+
+	case "steer":
+		msgText := strings.TrimSpace(args)
+		if msgText == "" {
+			return m.setBusyMode("steer", "Enter steers mid-turn")
+		}
+		if m.Busy {
+			return m.steerMessage(msgText, nil)
+		}
+		return m.submitMessage(msgText, nil)
+
+	case "queue":
+		msgText := strings.TrimSpace(args)
+		if msgText == "" {
+			return m.setBusyMode("queue", "Enter queues after turn")
+		}
+		if strings.EqualFold(msgText, "clear") {
+			n := len(m.QueuedPrompts)
+			m.QueuedPrompts = nil
+			if n == 0 {
+				return m.showToast("Queue is already empty", true, 2*time.Second)
+			}
+			return m.showToast(fmt.Sprintf("Cleared %d queued prompt(s)", n), true, 2*time.Second)
+		}
+		if m.Busy {
+			return m.queuePrompt(msgText, nil)
+		}
+		return m.submitMessage(msgText, nil)
 
 	case "width":
 		arg := strings.ToLower(strings.TrimSpace(args))
@@ -235,7 +284,7 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		_ = session.SaveSetting("max_line_width", next)
 		m.Agent.SetCfg("max_line_width", next)
 		session.SaveSessionSetting(m.Agent.CfgSnapshot(), "max_line_width", next)
-		m.Doc.Reflow(m.docWidth())
+		m.syncDocWidths(true)
 		m.clampScroll()
 		if next == 0 {
 			return m.showToast("Line width: full terminal", true, 2*time.Second)
@@ -1325,8 +1374,12 @@ func (m *Model) switchSession(sessDir string) tea.Cmd {
 	}
 	m.MaxLineWidth = maxLineW
 	m.NotifySound = fhruntime.CfgBool(ag.Cfg, "notify_sound", false)
+	m.NotifySoundVolume = normalizeSoundVolume(fhruntime.CfgInt(ag.Cfg, "notify_sound_volume", platform.DefaultNotifySoundVolume))
+	m.BusyMode = normalizeBusyMode(fhruntime.CfgString(ag.Cfg, "busy_submit_mode", "queue"))
+	m.QueuedPrompts = nil
 	cmdLvl := m.Doc.CommandLevel
 	m.Doc = NewLogDocument(m.Palette, m.docWidth())
+	m.syncDocWidths(false)
 	m.Doc.CommandLevel = cmdLvl
 	m.Doc.ExpandAll = cmdLvl == CommandsExpanded
 	m.Doc.MathMode = fhruntime.CfgString(ag.Cfg, "math_mode", "auto")
@@ -1579,6 +1632,7 @@ func (m *Model) applyRewind(rec map[string]any, what string) {
 		}
 		mathMode, mathCmd, cmdLvl := m.Doc.MathMode, m.Doc.MathRendererCmd, m.Doc.CommandLevel
 		m.Doc = NewLogDocument(m.Palette, m.docWidth())
+		m.syncDocWidths(false)
 		m.Doc.MathMode = mathMode
 		m.Doc.MathRendererCmd = mathCmd
 		m.Doc.CommandLevel = cmdLvl

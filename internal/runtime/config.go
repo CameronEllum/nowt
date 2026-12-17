@@ -112,6 +112,8 @@ func DefaultConfig() map[string]any {
 		"status_line":                  true,
 		"progress_updates":             false,
 		"notify_sound":                 false,
+		"notify_sound_volume":          50,
+		"busy_submit_mode":             "queue",
 		"mid_turn_steering":            "auto",
 		"request_max_retries":          4,
 		"stream_max_retries":           5,

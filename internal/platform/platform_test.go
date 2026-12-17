@@ -2,6 +2,7 @@ package platform
 
 import (
 	"bufio"
+	"encoding/binary"
 	"net"
 	"os"
 	"os/exec"
@@ -172,5 +173,45 @@ func TestParseFileURLOrPath(t *testing.T) {
 	}
 	if _, err := ParseFileURLOrPath("   "); err == nil {
 		t.Fatalf("expected error on blank path")
+	}
+}
+
+func TestBuildSoftChimeWAV(t *testing.T) {
+	peak := func(wav []byte) int {
+		maxAbs := 0
+		for i := 44; i+1 < len(wav); i += 2 {
+			v := int(int16(binary.LittleEndian.Uint16(wav[i : i+2])))
+			if v < 0 {
+				v = -v
+			}
+			if v > maxAbs {
+				maxAbs = v
+			}
+		}
+		return maxAbs
+	}
+	for _, ok := range []bool{true, false} {
+		wav := buildSoftChimeWAV(ok)
+		if len(wav) <= 44 {
+			t.Fatalf("expected valid WAV payload, got %d bytes", len(wav))
+		}
+		if string(wav[0:4]) != "RIFF" || string(wav[8:12]) != "WAVE" || string(wav[36:40]) != "data" {
+			t.Fatalf("invalid WAV header: %q / %q / %q", wav[0:4], wav[8:12], wav[36:40])
+		}
+		dataLen := binary.LittleEndian.Uint32(wav[40:44])
+		if int(dataLen) != len(wav)-44 {
+			t.Fatalf("WAV data length mismatch: header=%d actual=%d", dataLen, len(wav)-44)
+		}
+		maxAbs := peak(wav)
+		if maxAbs == 0 || maxAbs > 11500 {
+			t.Fatalf("unexpected peak amplitude %d for ok=%v", maxAbs, ok)
+		}
+	}
+	p0 := peak(buildSoftChimeWAVWithVolume(true, 0))
+	p20 := peak(buildSoftChimeWAVWithVolume(true, 20))
+	p50 := peak(buildSoftChimeWAVWithVolume(true, 50))
+	p100 := peak(buildSoftChimeWAVWithVolume(true, 100))
+	if p0 != 0 || !(p20 < p50 && p50 < p100) {
+		t.Fatalf("expected monotonic volume peaks (0 < p20 < p50 < p100), got %d, %d, %d, %d", p0, p20, p50, p100)
 	}
 }
