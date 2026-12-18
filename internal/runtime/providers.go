@@ -17,27 +17,30 @@ import (
 )
 
 const (
-	ProviderResponses = "openai-responses"
-	ProviderCodex     = "openai-codex"
-	ProviderChat      = "openai-chat"
-	ProviderAnthropic = "anthropic"
-	ProviderCopilot   = "copilot"
+	ProviderResponses  = "openai-responses"
+	ProviderCodex      = "openai-codex"
+	ProviderChat       = "openai-chat"
+	ProviderAnthropic  = "anthropic"
+	ProviderCopilot    = "copilot"
+	ProviderClaudeCode = "claude-code"
 )
 
 var DefaultAPIBases = map[string]string{
-	ProviderResponses: "https://api.openai.com/v1",
-	ProviderCodex:     "https://chatgpt.com/backend-api/codex",
-	ProviderChat:      "",
-	ProviderAnthropic: "https://api.anthropic.com",
-	ProviderCopilot:   "https://api.githubcopilot.com",
+	ProviderResponses:  "https://api.openai.com/v1",
+	ProviderCodex:      "https://chatgpt.com/backend-api/codex",
+	ProviderChat:       "",
+	ProviderAnthropic:  "https://api.anthropic.com",
+	ProviderCopilot:    "https://api.githubcopilot.com",
+	ProviderClaudeCode: "",
 }
 
 var DefaultKeyEnvs = map[string]string{
-	ProviderResponses: "OPENAI_API_KEY",
-	ProviderCodex:     "",
-	ProviderChat:      "OPENAI_API_KEY",
-	ProviderAnthropic: "ANTHROPIC_API_KEY",
-	ProviderCopilot:   "COPILOT_GITHUB_TOKEN",
+	ProviderResponses:  "OPENAI_API_KEY",
+	ProviderCodex:      "",
+	ProviderChat:       "OPENAI_API_KEY",
+	ProviderAnthropic:  "ANTHROPIC_API_KEY",
+	ProviderCopilot:    "COPILOT_GITHUB_TOKEN",
+	ProviderClaudeCode: "",
 }
 
 var NonRetryableCodes = map[string]bool{
@@ -192,6 +195,8 @@ func GetProvider(name string) (Provider, error) {
 		return NewAnthropicProvider(), nil
 	case ProviderCopilot:
 		return NewCopilotProvider(), nil
+	case ProviderClaudeCode:
+		return NewClaudeCodeProvider(), nil
 	default:
 		return nil, fmt.Errorf("unknown provider %q", name)
 	}
@@ -278,6 +283,10 @@ func ResolveCredentials(ctx context.Context, cfg map[string]any, store *auth.Sto
 			return ResolvedCred{Token: cred.AccessToken, Kind: "codex", Plugin: p, OAuthCred: cred}, nil
 		}
 		return ResolvedCred{Kind: "codex"}, &auth.NeedLoginError{Message: "not signed in with Codex; run `nowt login codex`"}
+	}
+
+	if provName == ProviderClaudeCode {
+		return ResolvedCred{Kind: "claude-code"}, nil
 	}
 
 	if authMode == "none" {
@@ -416,11 +425,11 @@ func ConvertTranscript(items []json.RawMessage, srcProvider, dstProvider string)
 	if srcProvider == dstProvider {
 		return items
 	}
-	// Normalize codex -> openai-responses and chat/copilot -> openai-chat
-	if srcProvider == ProviderCodex {
+	// Normalize codex/claude-code -> openai-responses and chat/copilot -> openai-chat
+	if srcProvider == ProviderCodex || srcProvider == ProviderClaudeCode {
 		srcProvider = ProviderResponses
 	}
-	if dstProvider == ProviderCodex {
+	if dstProvider == ProviderCodex || dstProvider == ProviderClaudeCode {
 		dstProvider = ProviderResponses
 	}
 	if srcProvider == ProviderCopilot {
@@ -444,7 +453,7 @@ func ConvertTranscript(items []json.RawMessage, srcProvider, dstProvider string)
 }
 
 func toResponsesHub(items []json.RawMessage, src string) []json.RawMessage {
-	if src == ProviderResponses || src == ProviderCodex {
+	if src == ProviderResponses || src == ProviderCodex || src == ProviderClaudeCode {
 		var out []json.RawMessage
 		for _, raw := range items {
 			var m map[string]any

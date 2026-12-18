@@ -331,7 +331,7 @@ Options:
       --fork               Fork the resumed session before opening
       --model NAME         Override model
       --effort LEVEL       Override reasoning effort (none|low|medium|high|xhigh|max)
-      --provider NAME      Override provider (openai-responses|openai-codex|anthropic|openai-chat|copilot)
+      --provider NAME      Override provider (openai-responses|openai-codex|claude-code|anthropic|openai-chat|copilot)
       --api-base URL       Override API base URL
       --api-key-env VAR    Override API key environment variable
       --shell MODE         Shell tool: auto (bash on Linux, pwsh on Windows), bash, pwsh, powershell, cmd

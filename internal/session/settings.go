@@ -402,6 +402,13 @@ func CredentialsProblem(cfg map[string]any) string {
 		}
 		return "Not signed in with OpenAI Codex. Run `nowt login codex`."
 	}
+	if prov == fhruntime.ProviderClaudeCode {
+		bin := fhruntime.ClaudeBin(cfg)
+		if _, err := exec.LookPath(bin); err != nil {
+			return fmt.Sprintf("Claude Code CLI %q not found on PATH (install claude or set claude_bin).", bin)
+		}
+		return ""
+	}
 	if authMode == "none" {
 		return ""
 	}

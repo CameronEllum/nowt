@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -216,11 +217,17 @@ func TestResponsesWebSocketSteeringAndFallback(t *testing.T) {
 				return
 			}
 			defer conn.Close()
+			var writeMu sync.Mutex
+			writeJSON := func(v any) {
+				writeMu.Lock()
+				defer writeMu.Unlock()
+				_ = conn.WriteJSON(v)
+			}
 			var req map[string]any
 			if err := conn.ReadJSON(&req); err != nil {
 				return
 			}
-			_ = conn.WriteJSON(map[string]any{
+			writeJSON(map[string]any{
 				"type":     "response.created",
 				"response": map[string]any{"id": "resp_1"},
 			})
@@ -229,12 +236,12 @@ func TestResponsesWebSocketSteeringAndFallback(t *testing.T) {
 				var steerMsg map[string]any
 				if conn.ReadJSON(&steerMsg) == nil && steerMsg["type"] == "response.steer" {
 					sawSteer.Store(true)
-					_ = conn.WriteJSON(map[string]any{"type": "response.steer.accepted"})
+					writeJSON(map[string]any{"type": "response.steer.accepted"})
 				}
 			}()
 			time.Sleep(60 * time.Millisecond)
-			_ = conn.WriteJSON(map[string]any{"type": "response.output_text.delta", "delta": "part1"})
-			_ = conn.WriteJSON(map[string]any{
+			writeJSON(map[string]any{"type": "response.output_text.delta", "delta": "part1"})
+			writeJSON(map[string]any{
 				"type": "response.completed",
 				"response": map[string]any{
 					"status": "completed",
@@ -243,12 +250,12 @@ func TestResponsesWebSocketSteeringAndFallback(t *testing.T) {
 				},
 			})
 			if sawSteer.Load() {
-				_ = conn.WriteJSON(map[string]any{
+				writeJSON(map[string]any{
 					"type":     "response.created",
 					"response": map[string]any{"id": "resp_2"},
 				})
-				_ = conn.WriteJSON(map[string]any{"type": "response.output_text.delta", "delta": "steered-reply"})
-				_ = conn.WriteJSON(map[string]any{
+				writeJSON(map[string]any{"type": "response.output_text.delta", "delta": "steered-reply"})
+				writeJSON(map[string]any{
 					"type": "response.completed",
 					"response": map[string]any{
 						"status": "completed",

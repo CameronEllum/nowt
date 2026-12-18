@@ -122,6 +122,8 @@ func CredentialStatus(cfg map[string]any) map[string]any {
 			source = "copilot"
 		} else if prov == fhruntime.ProviderCodex {
 			source = "codex"
+		} else if prov == fhruntime.ProviderClaudeCode {
+			source = "claude-code"
 		} else {
 			source = "none"
 		}

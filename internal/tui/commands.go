@@ -828,6 +828,9 @@ func ConnectedProviders(cfg map[string]any, store *auth.Store) map[string]bool {
 		out["openai"] = true
 		out["chatgpt"] = true
 	}
+	if _, err := exec.LookPath(fhruntime.ClaudeBin(cfg)); err == nil {
+		out["claude-code"] = true
+	}
 	for _, st := range auth.DefaultRegistry().Statuses(store) {
 		if st.SignedIn {
 			out[st.Info.Name] = true
@@ -1004,6 +1007,11 @@ func (m *Model) switchProviderModel(ch modelChoice) tea.Cmd {
 			delete(m.Agent.Cfg, "api_key_env")
 			m.Agent.Cfg["auth"] = "oauth:codex"
 			session.SaveSessionSetting(m.Agent.Cfg, "auth", "oauth:codex")
+		} else if targetProto == fhruntime.ProviderClaudeCode {
+			delete(m.Agent.Cfg, "api_base")
+			delete(m.Agent.Cfg, "api_key_env")
+			m.Agent.Cfg["auth"] = "auto"
+			session.SaveSessionSetting(m.Agent.Cfg, "auth", "auto")
 		}
 		_ = m.Agent.SwitchAPI(model, targetProto, m.Agent.Cfg)
 	} else if gw, ok := m.Agent.Cfg["gateway"].(map[string]any); ok {
@@ -1095,6 +1103,8 @@ func inferProviderMeta(proto, apiBase, envVar string) (string, string) {
 		return "github-copilot", "GitHub Copilot"
 	case strings.Contains(lowBase, "chatgpt.com/backend-api/codex") || proto == fhruntime.ProviderCodex:
 		return "openai-codex", "OpenAI Codex"
+	case proto == fhruntime.ProviderClaudeCode:
+		return "claude-code", "Claude Code"
 	case strings.Contains(lowBase, "generativelanguage.googleapis.com"):
 		return "google", "Google Gemini"
 	case proto == fhruntime.ProviderResponses:
@@ -1129,6 +1139,16 @@ func (m *Model) openModelModal() tea.Cmd {
 			"gpt-5.1-codex-mini",
 			"gpt-5.4",
 			"gpt-5.2",
+		})
+	}
+	if connected["claude-code"] {
+		models.MergeLiveModels(cat, "claude-code", "Claude Code", "", fhruntime.ProviderClaudeCode, nil, []string{
+			"sonnet",
+			"opus",
+			"haiku",
+			"claude-sonnet-4-6",
+			"claude-opus-4-6",
+			"claude-haiku-4-5",
 		})
 	}
 
