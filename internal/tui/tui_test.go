@@ -680,6 +680,7 @@ func TestMaxLineWidthConfigAndSlashCommand(t *testing.T) {
 	t.Setenv("NOWT_HOME", t.TempDir())
 	ag := fhruntime.NewAgent(t.TempDir())
 	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
 	defer m.releaseTUILock()
 	if m.MaxLineWidth != 120 {
 		t.Fatalf("expected default MaxLineWidth 120, got %d", m.MaxLineWidth)
@@ -791,6 +792,7 @@ func TestUIImprovementsPalettesPaletteModalActivityAndClickExpand(t *testing.T) 
 	// 3. Activity retry countdown, detached scroll pill, and quiet transcript_edit.
 	ag := fhruntime.NewAgent(t.TempDir())
 	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
 	defer m.releaseTUILock()
 	m.Width, m.Height = 100, 30
 	m.Busy = true
@@ -846,6 +848,7 @@ func TestNotifySoundConfigAndCommand(t *testing.T) {
 	}
 
 	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
 	if m.NotifySound {
 		t.Fatalf("expected Model.NotifySound default to be false")
 	}
@@ -953,6 +956,7 @@ func TestBusySteerAndQueueModes(t *testing.T) {
 
 	ag := fhruntime.NewAgent(t.TempDir())
 	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
 	defer m.releaseTUILock()
 	m.Width, m.Height = 120, 30
 	if m.BusyMode != "queue" {
@@ -1091,6 +1095,7 @@ func TestPlanModeToggleCommandsAndHerdrOSC7501(t *testing.T) {
 	ag.Cfg["workdir"] = work
 
 	m := NewModel(ag.Root, work, ag)
+	t.Cleanup(m.WaitSnapshots)
 	m.Width, m.Height = 100, 30
 	if m.PlanMode {
 		t.Fatalf("expected default PlanMode=false")

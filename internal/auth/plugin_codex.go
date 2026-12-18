@@ -16,7 +16,7 @@ const (
 	CodexScope           = "openid profile email offline_access"
 	CodexCallbackPath    = "/auth/callback"
 	CodexDefaultPort     = 1455
-	CodexOriginator      = "codex_cli_rs"
+	CodexOriginator      = "nowt"
 	CodexJWTAuthClaim    = "https://api.openai.com/auth"
 )
 

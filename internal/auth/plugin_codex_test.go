@@ -120,7 +120,7 @@ func TestCodexPluginLoginRefreshApplyAuthAndLogout(t *testing.T) {
 	if req.Header.Get("Authorization") != "Bearer "+jwt1 {
 		t.Fatalf("unexpected Authorization header: %q", req.Header.Get("Authorization"))
 	}
-	if req.Header.Get("chatgpt-account-id") != "acct_ent_999" || req.Header.Get("originator") != CodexOriginator {
+	if req.Header.Get("chatgpt-account-id") != "acct_ent_999" || req.Header.Get("originator") != "nowt" {
 		t.Fatalf("missing codex headers: acct=%q originator=%q", req.Header.Get("chatgpt-account-id"), req.Header.Get("originator"))
 	}
 

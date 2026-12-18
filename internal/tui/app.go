@@ -314,6 +314,13 @@ func (m *Model) runSelfUpdateCmd(checkOnly, force bool) tea.Cmd {
 	}
 }
 
+// WaitSnapshots blocks until all background snapshot checkpoints launched by this model finish.
+func (m *Model) WaitSnapshots() {
+	if m != nil && m.lastSnap != nil {
+		<-m.lastSnap
+	}
+}
+
 func (m *Model) scheduleTick() tea.Cmd {
 	interval := 125 * time.Millisecond
 	if m.Slam != nil {
@@ -473,10 +480,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.Doc.AppendTurnClose(dur, ok, note)
 		if m.Snaps != nil && m.Snaps.Disabled == "" {
+			prev := m.lastSnap
 			ch := make(chan struct{})
 			m.lastSnap = ch
 			go func() {
 				defer close(ch)
+				if prev != nil {
+					<-prev
+				}
 				_, _ = m.Snaps.Checkpoint(truncateLabel(msg.Summary, 64))
 			}()
 		}
