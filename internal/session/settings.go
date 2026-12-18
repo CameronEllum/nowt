@@ -396,6 +396,12 @@ func CredentialsProblem(cfg map[string]any) string {
 		}
 		return "Not signed in to GitHub Copilot. Run `nowt login copilot` or set COPILOT_GITHUB_TOKEN."
 	}
+	if prov == fhruntime.ProviderCodex {
+		if p, ok := reg.Get("codex"); ok && p.HasLogin(store) {
+			return ""
+		}
+		return "Not signed in with OpenAI Codex. Run `nowt login codex`."
+	}
 	if authMode == "none" {
 		return ""
 	}

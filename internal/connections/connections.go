@@ -120,6 +120,8 @@ func CredentialStatus(cfg map[string]any) map[string]any {
 			source = "saved"
 		} else if prov == fhruntime.ProviderCopilot {
 			source = "copilot"
+		} else if prov == fhruntime.ProviderCodex {
+			source = "codex"
 		} else {
 			source = "none"
 		}
@@ -151,6 +153,17 @@ func ValidateConfig(cfg map[string]any) error {
 		}
 		if authMode != "auto" && authMode != "" {
 			return fmt.Errorf("copilot manages its own sign-in")
+		}
+	}
+	if prov == fhruntime.ProviderCodex {
+		if base != "" && strings.TrimRight(base, "/") != fhruntime.DefaultAPIBases[fhruntime.ProviderCodex] {
+			return fmt.Errorf("openai-codex does not support custom api_base")
+		}
+		if cfg["gateway"] != nil || cfg["request_extra"] != nil || cfg["max_output_tokens"] != nil {
+			return fmt.Errorf("openai-codex does not support gateway, request_extra, or max_output_tokens")
+		}
+		if authMode != "auto" && authMode != "" && authMode != "codex" && authMode != "oauth:codex" {
+			return fmt.Errorf("openai-codex manages its own OAuth sign-in")
 		}
 	}
 	if authMode == "google" && prov != fhruntime.ProviderChat && prov != fhruntime.ProviderAnthropic {

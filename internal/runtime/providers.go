@@ -18,6 +18,7 @@ import (
 
 const (
 	ProviderResponses = "openai-responses"
+	ProviderCodex     = "openai-codex"
 	ProviderChat      = "openai-chat"
 	ProviderAnthropic = "anthropic"
 	ProviderCopilot   = "copilot"
@@ -25,6 +26,7 @@ const (
 
 var DefaultAPIBases = map[string]string{
 	ProviderResponses: "https://api.openai.com/v1",
+	ProviderCodex:     "https://chatgpt.com/backend-api/codex",
 	ProviderChat:      "",
 	ProviderAnthropic: "https://api.anthropic.com",
 	ProviderCopilot:   "https://api.githubcopilot.com",
@@ -32,6 +34,7 @@ var DefaultAPIBases = map[string]string{
 
 var DefaultKeyEnvs = map[string]string{
 	ProviderResponses: "OPENAI_API_KEY",
+	ProviderCodex:     "",
 	ProviderChat:      "OPENAI_API_KEY",
 	ProviderAnthropic: "ANTHROPIC_API_KEY",
 	ProviderCopilot:   "COPILOT_GITHUB_TOKEN",
@@ -181,6 +184,8 @@ func GetProvider(name string) (Provider, error) {
 	switch name {
 	case "", ProviderResponses:
 		return NewResponsesProvider(), nil
+	case ProviderCodex:
+		return NewCodexProvider(), nil
 	case ProviderChat:
 		return NewChatProvider(), nil
 	case ProviderAnthropic:
@@ -262,6 +267,17 @@ func ResolveCredentials(ctx context.Context, cfg map[string]any, store *auth.Sto
 			return ResolvedCred{Token: cred.AccessToken, Kind: "copilot", Plugin: p, OAuthCred: cred}, nil
 		}
 		return ResolvedCred{Kind: "copilot"}, nil
+	}
+
+	if provName == ProviderCodex {
+		if p, ok := reg.Get("codex"); ok {
+			cred, err := p.Token(ctx, store, forceRefresh)
+			if err != nil {
+				return ResolvedCred{Kind: "codex", Plugin: p}, err
+			}
+			return ResolvedCred{Token: cred.AccessToken, Kind: "codex", Plugin: p, OAuthCred: cred}, nil
+		}
+		return ResolvedCred{Kind: "codex"}, &auth.NeedLoginError{Message: "not signed in with Codex; run `nowt login codex`"}
 	}
 
 	if authMode == "none" {
@@ -400,7 +416,13 @@ func ConvertTranscript(items []json.RawMessage, srcProvider, dstProvider string)
 	if srcProvider == dstProvider {
 		return items
 	}
-	// Normalize chat/copilot -> openai-chat
+	// Normalize codex -> openai-responses and chat/copilot -> openai-chat
+	if srcProvider == ProviderCodex {
+		srcProvider = ProviderResponses
+	}
+	if dstProvider == ProviderCodex {
+		dstProvider = ProviderResponses
+	}
 	if srcProvider == ProviderCopilot {
 		srcProvider = ProviderChat
 	}
@@ -422,7 +444,7 @@ func ConvertTranscript(items []json.RawMessage, srcProvider, dstProvider string)
 }
 
 func toResponsesHub(items []json.RawMessage, src string) []json.RawMessage {
-	if src == ProviderResponses {
+	if src == ProviderResponses || src == ProviderCodex {
 		var out []json.RawMessage
 		for _, raw := range items {
 			var m map[string]any

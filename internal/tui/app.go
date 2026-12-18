@@ -103,6 +103,16 @@ type submitInitialMsg struct {
 	Text string
 }
 
+type updateAvailableMsg struct {
+	Info *fhruntime.UpdateInfo
+}
+
+type selfUpdateDoneMsg struct {
+	Res       *fhruntime.UpdateResult
+	CheckOnly bool
+	Err       error
+}
+
 type Model struct {
 	SessDir      string
 	CWD          string
@@ -143,6 +153,7 @@ type Model struct {
 	BarKind       string
 	MaxLineWidth  int
 	ShowAllModels bool
+	UpdateInfo    *fhruntime.UpdateInfo
 
 	SearchMode   bool
 	SearchQuery  string
@@ -273,7 +284,34 @@ func (m *Model) replayTimeline(timeline []map[string]any) {
 }
 
 func (m *Model) Init() tea.Cmd {
-	return m.scheduleTick()
+	return tea.Batch(m.scheduleTick(), m.checkForUpdateCmd())
+}
+
+func (m *Model) checkForUpdateCmd() tea.Cmd {
+	if !fhruntime.CfgBool(m.Agent.CfgSnapshot(), "check_updates", true) {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		info, err := fhruntime.CheckForUpdate(ctx, fhruntime.Version)
+		if err != nil || info == nil || !info.Available {
+			return nil
+		}
+		return updateAvailableMsg{Info: info}
+	}
+}
+
+func (m *Model) runSelfUpdateCmd(checkOnly, force bool) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		res, err := fhruntime.SelfUpdate(ctx, fhruntime.SelfUpdateOptions{
+			Check: checkOnly,
+			Force: force,
+		})
+		return selfUpdateDoneMsg{Res: res, CheckOnly: checkOnly, Err: err}
+	}
 }
 
 func (m *Model) scheduleTick() tea.Cmd {
@@ -338,6 +376,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.Agent.Cfg["auth"] = "oauth:" + msg.Plugin
 				if msg.Plugin == "chatgpt" {
 					m.Agent.Cfg["auth"] = "auto"
+				}
+				if msg.Plugin == "codex" {
+					delete(m.Agent.Cfg, "api_base")
+					delete(m.Agent.Cfg, "api_key_env")
+					_ = m.Agent.SwitchAPI(fhruntime.CfgString(m.Agent.Cfg, "model", ""), prov, m.Agent.Cfg)
 				}
 				_ = session.SetDefaultProvider(prov, map[string]any{"auth": m.Agent.Cfg["auth"]})
 			}
@@ -471,6 +514,42 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				_ = session.SetTitle(msg.SessDir, msg.Title)
 			}
 		}
+		return m, nil
+
+	case updateAvailableMsg:
+		if msg.Info != nil && msg.Info.Available {
+			m.UpdateInfo = msg.Info
+			m.clampScroll()
+		}
+		return m, nil
+
+	case selfUpdateDoneMsg:
+		switch {
+		case msg.Err != nil:
+			m.Doc.AppendNotice("Update failed: "+msg.Err.Error(), false)
+		case msg.Res == nil:
+			m.Doc.AppendNotice("Update check returned no result.", false)
+		case msg.CheckOnly:
+			if fhruntime.IsNewerVersion(msg.Res.Current, msg.Res.Latest) {
+				m.UpdateInfo = &fhruntime.UpdateInfo{
+					Current:   msg.Res.Current,
+					Latest:    msg.Res.Latest,
+					URL:       msg.Res.URL,
+					Available: true,
+				}
+				m.Doc.AppendNotice(fmt.Sprintf("Update available: v%s → v%s (run /update to install)", msg.Res.Current, msg.Res.Latest), true)
+			} else {
+				m.UpdateInfo = nil
+				m.Doc.AppendNotice(fmt.Sprintf("Nowt v%s is up to date.", msg.Res.Current), true)
+			}
+		case !msg.Res.Updated:
+			m.UpdateInfo = nil
+			m.Doc.AppendNotice(fmt.Sprintf("Nowt v%s is already up to date (latest: v%s).", msg.Res.Current, msg.Res.Latest), true)
+		default:
+			m.UpdateInfo = nil
+			m.Doc.AppendNotice(fmt.Sprintf("Updated Nowt v%s → v%s (%s). Restart Nowt to run the new version.", msg.Res.Current, msg.Res.Latest, msg.Res.ExecPath), true)
+		}
+		m.followBottom()
 		return m, nil
 
 	case tea.MouseMsg:
@@ -695,7 +774,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if m.Modal != nil {
 		return m, nil
 	}
-	_, activityLines, _, vpH := m.layoutChrome()
+	bannerLines, _, activityLines, _, vpH := m.layoutChrome()
 	docLen := m.Doc.LineCount()
 	scroll := m.effectiveScroll(vpH, docLen)
 
@@ -710,7 +789,15 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	docLine := scroll + ev.Y
+	y := ev.Y - len(bannerLines)
+	if y < 0 {
+		switch msg.(type) {
+		case tea.MouseClickMsg, tea.MouseMotionMsg:
+			return m, nil
+		}
+	}
+
+	docLine := scroll + y
 	if docLine < 0 {
 		docLine = 0
 	}
@@ -720,11 +807,11 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.(type) {
 	case tea.MouseClickMsg:
-		if ev.Button == tea.MouseLeft && ev.Y >= vpH && ev.Y < vpH+len(activityLines) && !m.Follow {
+		if ev.Button == tea.MouseLeft && y >= vpH && y < vpH+len(activityLines) && !m.Follow {
 			m.followBottom()
 			return m, nil
 		}
-		if ev.Button == tea.MouseLeft && ev.Y < vpH {
+		if ev.Button == tea.MouseLeft && y < vpH {
 			m.DragActive = true
 			m.HasSelection = true
 			m.DragStartY = docLine
@@ -1601,7 +1688,7 @@ func (m *Model) View() tea.View {
 			content = m.Modal.Render(m.Width, m.Height, m.Palette)
 		} else {
 			p := m.Palette
-			compLines, activityLines, footerLine, vpH := m.layoutChrome()
+			bannerLines, compLines, activityLines, footerLine, vpH := m.layoutChrome()
 
 			docLines := m.Doc.Lines()
 			if streamLines := m.renderedStreamLines(); len(streamLines) > 0 {
@@ -1633,7 +1720,8 @@ func (m *Model) View() tea.View {
 				}
 			}
 
-			all := make([]string, 0, vpH+len(activityLines)+len(compLines)+1)
+			all := make([]string, 0, len(bannerLines)+vpH+len(activityLines)+len(compLines)+1)
+			all = append(all, bannerLines...)
 			all = append(all, viewLines...)
 			all = append(all, activityLines...)
 			all = append(all, compLines...)
@@ -1941,8 +2029,32 @@ func (m *Model) renderFooter() string {
 	return left + strings.Repeat(" ", gap) + right
 }
 
-func (m *Model) layoutChrome() (compLines, activityLines []string, footerLine string, vpH int) {
+func (m *Model) renderUpdateBanner() []string {
+	if m.UpdateInfo == nil || !m.UpdateInfo.Available {
+		return nil
+	}
 	p := m.Palette
+	bg := lipgloss.Color(p.Band)
+	bar := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(p.Warn)).Render("▌")
+	head := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(p.Warn)).Bold(true).Render(" Update available ")
+	ver := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(p.Text)).Render("v"+m.UpdateInfo.Current+" → ") +
+		lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(p.OK)).Bold(true).Render("v"+m.UpdateInfo.Latest)
+	hint := lipgloss.NewStyle().Background(bg).Foreground(lipgloss.Color(p.Dim)).Render("  ·  run /update")
+	line := bar + head + ver + hint
+	if m.Width > 0 {
+		if xansi.StringWidth(line) > m.Width {
+			line = xansi.Truncate(line, m.Width, "")
+		}
+		if pad := m.Width - xansi.StringWidth(line); pad > 0 {
+			line += lipgloss.NewStyle().Background(bg).Render(strings.Repeat(" ", pad))
+		}
+	}
+	return []string{line}
+}
+
+func (m *Model) layoutChrome() (bannerLines, compLines, activityLines []string, footerLine string, vpH int) {
+	p := m.Palette
+	bannerLines = m.renderUpdateBanner()
 	cfg := m.Agent.CfgSnapshot()
 	compLines = m.Input.RenderLinesWithMeta(m.Width, p, "Ask anything… (/help, @file, !shell)", !m.SearchMode, m.composerMeta(cfg))
 	if m.SearchMode {
@@ -1960,12 +2072,12 @@ func (m *Model) layoutChrome() (compLines, activityLines []string, footerLine st
 	}
 	footerLine = m.renderFooter()
 	activityLines = m.renderActivity()
-	reserved := len(compLines) + 1 + len(activityLines)
+	reserved := len(bannerLines) + len(compLines) + 1 + len(activityLines)
 	vpH = m.Height - reserved
 	if vpH < 3 {
 		vpH = 3
 	}
-	return compLines, activityLines, footerLine, vpH
+	return bannerLines, compLines, activityLines, footerLine, vpH
 }
 
 func (m *Model) effectiveScroll(vpH, totalLines int) int {
@@ -2011,7 +2123,7 @@ func highlightSelectionLine(plainLine string, lineIdx, sY, sX, eY, eX int, p Pal
 }
 
 func (m *Model) viewportHeight() int {
-	_, _, _, vpH := m.layoutChrome()
+	_, _, _, _, vpH := m.layoutChrome()
 	return vpH
 }
 

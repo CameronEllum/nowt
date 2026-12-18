@@ -83,8 +83,8 @@ func Main(args []string) int {
 		return 0
 	}
 
-	// Config validation before dispatch (skipped for `web` and `config` so recovery/inspection remains reachable).
-	if subcmd != "web" && subcmd != "config" {
+	// Config validation before dispatch (skipped for `web`, `config`, and `update` so recovery/inspection remains reachable).
+	if subcmd != "web" && subcmd != "config" && subcmd != "update" {
 		if _, err := session.ReadSettings(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 2
@@ -286,7 +286,7 @@ func dispatchSubcommand(cmd string, args []string, top RunOptions) int {
 	case "gc":
 		return cmdGC(args)
 	case "update":
-		return cmdUpdate()
+		return cmdUpdate(args)
 	case "check":
 		return cmdCheck(args)
 	default:
@@ -319,6 +319,7 @@ Commands:
   stats [--days N]         Show token usage across Nowt, Codex, and Claude Code
   doctor                   Run offline environment and security checks
   gc [--days N] [--dry-run] Reclaim old trash, traces, outputs, and snapshots
+  update [--check] [--force] Check for and install the latest Nowt release
   check [service]          Run live end-to-end provider checks
 
 Options:
@@ -330,7 +331,7 @@ Options:
       --fork               Fork the resumed session before opening
       --model NAME         Override model
       --effort LEVEL       Override reasoning effort (none|low|medium|high|xhigh|max)
-      --provider NAME      Override provider (openai-responses|anthropic|openai-chat|copilot)
+      --provider NAME      Override provider (openai-responses|openai-codex|anthropic|openai-chat|copilot)
       --api-base URL       Override API base URL
       --api-key-env VAR    Override API key environment variable
       --shell MODE         Shell tool: auto (bash on Linux, pwsh on Windows), bash, pwsh, powershell, cmd
@@ -409,11 +410,21 @@ func cmdLogin(args []string) int {
 			}
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer cancel()
+			var readLineFn func(string) (string, error)
+			if noBrowser || term.IsTerminal(int(os.Stdin.Fd())) {
+				reader := bufio.NewReader(os.Stdin)
+				readLineFn = func(prompt string) (string, error) {
+					fmt.Fprint(os.Stderr, prompt)
+					line, err := reader.ReadString('\n')
+					return strings.TrimSpace(line), err
+				}
+			}
 			cred, _, err := plug.Login(ctx, store, auth.LoginOptions{
 				NewAccount:     newAcct,
 				Port:           port,
 				NoBrowser:      noBrowser,
 				AllowPlaintext: allowPlaintext,
+				ReadLine:       readLineFn,
 				Notify:         func(msg string) { fmt.Println(msg) },
 			})
 			if err != nil {
@@ -1058,14 +1069,47 @@ func cmdStats(args []string) int {
 	return 0
 }
 
-func cmdUpdate() int {
-	if p, err := exec.LookPath("git"); err == nil {
-		if _, err := os.Stat(".git"); err == nil {
-			fmt.Printf("Running from source checkout; update with `git pull` (%s).\n", p)
+func cmdUpdate(args []string) int {
+	var checkOnly, force bool
+	for _, a := range args {
+		switch a {
+		case "-h", "--help":
+			fmt.Println("Usage: nowt update [--check] [--force]")
 			return 0
+		case "--check":
+			checkOnly = true
+		case "--force":
+			force = true
+		default:
+			fmt.Fprintf(os.Stderr, "unknown flag for update: %s\n", a)
+			return 2
 		}
 	}
-	fmt.Println("Update by rebuilding or fetching the latest release binary from github.com/microsoft/Nowt.")
+
+	res, err := fhruntime.SelfUpdate(context.Background(), fhruntime.SelfUpdateOptions{
+		Check: checkOnly,
+		Force: force,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "update failed: %v\n", err)
+		return 1
+	}
+
+	if checkOnly {
+		if fhruntime.IsNewerVersion(res.Current, res.Latest) {
+			fmt.Printf("Update available: v%s -> v%s\nRun `nowt update` to install (%s).\n", res.Current, res.Latest, res.URL)
+		} else {
+			fmt.Printf("nowt v%s is up to date (latest: v%s).\n", res.Current, res.Latest)
+		}
+		return 0
+	}
+
+	if !res.Updated {
+		fmt.Printf("nowt v%s is already up to date (latest: v%s).\n", res.Current, res.Latest)
+		return 0
+	}
+
+	fmt.Printf("Updated nowt v%s -> v%s (%s)\nRestart nowt to use the new version.\n", res.Current, res.Latest, res.ExecPath)
 	return 0
 }
 

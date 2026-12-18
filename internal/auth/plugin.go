@@ -31,6 +31,7 @@ type LoginOptions struct {
 	OpenBrowser    func(string) error
 	Notify         func(string)
 	OnDeviceCode   func(url, code string)
+	ReadLine       func(prompt string) (string, error)
 	Timeout        time.Duration
 	ExtraArgs      map[string]string
 }
@@ -80,6 +81,7 @@ type Registry struct {
 func NewRegistry(homeDir string) *Registry {
 	r := &Registry{plugins: map[string]Plugin{}}
 	r.Register(NewChatGPTPlugin())
+	r.Register(NewCodexPlugin())
 	r.Register(NewGooglePlugin())
 	r.Register(NewCopilotPlugin())
 	if homeDir != "" {

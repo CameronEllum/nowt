@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"nowt/internal/auth"
 )
 
 func TestShellEnvFilter(t *testing.T) {
@@ -484,5 +486,68 @@ func TestCleanAndFallbackSessionTitle(t *testing.T) {
 	}
 	if got := FallbackSessionTitle("  inspect\n  failing   tests in runtime  "); got != "inspect failing tests in runtime" {
 		t.Fatalf("unexpected FallbackSessionTitle: %q", got)
+	}
+}
+
+func TestCodexProviderUsesCodexBackendAndAuthHeaders(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	store := auth.NewStore("")
+	if err := store.SavePluginCredential("codex", "user-1", &auth.Credential{
+		AccessToken: "tok-codex",
+		ExpiresAt:   float64(time.Now().Add(time.Hour).Unix()),
+		Extra:       map[string]any{"account_id": "acct_org_42"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotPath, gotAuth, gotAcct, gotOriginator string
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		gotAcct = r.Header.Get("chatgpt-account-id")
+		gotOriginator = r.Header.Get("originator")
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &gotBody)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok from codex\"}]}],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n")
+	}))
+	defer srv.Close()
+
+	prov, err := GetProvider(ProviderCodex)
+	if err != nil {
+		t.Fatalf("GetProvider(%q) failed: %v", ProviderCodex, err)
+	}
+	if prov.Name() != ProviderCodex || prov.DefaultAPIBase() != DefaultAPIBases[ProviderCodex] {
+		t.Fatalf("unexpected CodexProvider identity: name=%q base=%q", prov.Name(), prov.DefaultAPIBase())
+	}
+
+	ag := NewAgent(t.TempDir())
+	ag.Cfg["provider"] = ProviderCodex
+	ag.Cfg["api_base"] = srv.URL
+	ag.Cfg["model"] = "gpt-5.3-codex"
+	ag.Cfg["max_output_tokens"] = 4096
+
+	cred, err := ResolveCredentials(context.Background(), ag.Cfg, store, auth.DefaultRegistry(), false)
+	if err != nil || cred.Kind != "codex" {
+		t.Fatalf("ResolveCredentials failed: cred=%+v err=%v", cred, err)
+	}
+	resp, err := prov.Send(context.Background(), ag, cred)
+	if err != nil {
+		t.Fatalf("CodexProvider.Send failed: %v", err)
+	}
+	if gotPath != "/responses" || gotAuth != "Bearer tok-codex" || gotAcct != "acct_org_42" || gotOriginator != auth.CodexOriginator {
+		t.Fatalf("unexpected Codex request headers/path: path=%q auth=%q acct=%q orig=%q", gotPath, gotAuth, gotAcct, gotOriginator)
+	}
+	if gotBody["stream"] != true || gotBody["store"] != false {
+		t.Fatalf("expected stream=true, store=false in body: %+v", gotBody)
+	}
+	if _, hasMOT := gotBody["max_output_tokens"]; hasMOT {
+		t.Fatalf("expected max_output_tokens omitted for codex plan request")
+	}
+	_, _, reply := prov.Digest(resp, false)
+	if reply != "ok from codex" {
+		t.Fatalf("unexpected reply: %q", reply)
 	}
 }

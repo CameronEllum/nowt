@@ -64,6 +64,7 @@ var BuiltinSlashCommands = []SlashCommandSpec{
 	{Name: "queue", Description: "Switch busy mode to queue after turn (or clear / <msg>)", BusyOK: true},
 	{Name: "plan", Description: "Enter/configure read-only Plan Mode (/plan open | path [file])", BusyOK: true},
 	{Name: "build", Description: "Switch from Plan Mode back to Build Mode", BusyOK: true},
+	{Name: "update", Description: "Check for and install the latest Nowt release (/update check | force)", BusyOK: true},
 	{Name: "help", Description: "Show keyboard shortcuts & slash commands", BusyOK: true},
 	{Name: "quit", Description: "Exit Nowt", BusyOK: true},
 }
@@ -177,6 +178,21 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 	case "help":
 		m.Modal = NewHelpModal()
 		return nil
+
+	case "update":
+		sub := strings.ToLower(strings.TrimSpace(args))
+		if sub != "" && sub != "check" && sub != "force" {
+			m.Doc.AppendNotice("Usage: /update [check | force]", false)
+			m.followBottom()
+			return nil
+		}
+		if sub == "check" {
+			m.Doc.AppendNotice("Checking for Nowt updates…", true)
+		} else {
+			m.Doc.AppendNotice("Checking and updating Nowt…", true)
+		}
+		m.followBottom()
+		return m.runSelfUpdateCmd(sub == "check", sub == "force")
 
 	case "thinking":
 		m.ShowThinking = !m.ShowThinking
@@ -818,6 +834,9 @@ func ConnectedProviders(cfg map[string]any, store *auth.Store) map[string]bool {
 			if st.Info.Name == "copilot" {
 				out["github-copilot"] = true
 			}
+			if st.Info.Name == "codex" {
+				out["openai-codex"] = true
+			}
 			for _, p := range st.Info.Providers {
 				if p != fhruntime.ProviderChat && p != fhruntime.ProviderResponses {
 					out[p] = true
@@ -981,6 +1000,11 @@ func (m *Model) switchProviderModel(ch modelChoice) tea.Cmd {
 	if targetProto != "" && targetProto != fhruntime.CfgString(m.Agent.Cfg, "provider", "") {
 		m.Agent.Cfg["provider"] = targetProto
 		session.SaveSessionSetting(m.Agent.Cfg, "provider", targetProto)
+		if targetProto == fhruntime.ProviderCodex {
+			delete(m.Agent.Cfg, "api_key_env")
+			m.Agent.Cfg["auth"] = "oauth:codex"
+			session.SaveSessionSetting(m.Agent.Cfg, "auth", "oauth:codex")
+		}
 		_ = m.Agent.SwitchAPI(model, targetProto, m.Agent.Cfg)
 	} else if gw, ok := m.Agent.Cfg["gateway"].(map[string]any); ok {
 		if route := session.GatewayRoute(model, gw); route != nil {
@@ -1069,6 +1093,8 @@ func inferProviderMeta(proto, apiBase, envVar string) (string, string) {
 		return "anthropic", "Anthropic"
 	case strings.Contains(lowBase, "githubcopilot.com"):
 		return "github-copilot", "GitHub Copilot"
+	case strings.Contains(lowBase, "chatgpt.com/backend-api/codex") || proto == fhruntime.ProviderCodex:
+		return "openai-codex", "OpenAI Codex"
 	case strings.Contains(lowBase, "generativelanguage.googleapis.com"):
 		return "google", "Google Gemini"
 	case proto == fhruntime.ProviderResponses:
@@ -1094,6 +1120,16 @@ func (m *Model) openModelModal() tea.Cmd {
 	cat, _ := models.LoadCatalog(models.CatalogPath())
 	if cat == nil {
 		cat = models.NewCatalog()
+	}
+	if connected["openai-codex"] {
+		models.MergeLiveModels(cat, "openai-codex", "OpenAI Codex", fhruntime.DefaultAPIBases[fhruntime.ProviderCodex], fhruntime.ProviderCodex, nil, []string{
+			"gpt-5.3-codex",
+			"gpt-5.2-codex",
+			"gpt-5.1-codex-max",
+			"gpt-5.1-codex-mini",
+			"gpt-5.4",
+			"gpt-5.2",
+		})
 	}
 
 	// Ensure active config & connection profiles also appear even before a live refresh.

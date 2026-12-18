@@ -335,7 +335,7 @@ func TestMouseDragSelectionHighlightAndRelease(t *testing.T) {
 	m.Doc = NewLogDocument(DarkPalette, 80)
 	m.Doc.AppendNotice("Select this exact phrase for copying", true)
 
-	_, _, _, vpH := m.layoutChrome()
+	_, _, _, _, vpH := m.layoutChrome()
 	scroll := m.effectiveScroll(vpH, m.Doc.LineCount())
 	targetY := 0 - scroll
 
@@ -550,7 +550,7 @@ func TestConcurrentFooterAndMetaAccess(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < 200; i++ {
 			_ = m.renderFooter()
-			_, _, _, _ = m.layoutChrome()
+			_, _, _, _, _ = m.layoutChrome()
 			m.showStatus()
 			m.showUsage()
 		}
@@ -689,7 +689,7 @@ func TestMaxLineWidthConfigAndSlashCommand(t *testing.T) {
 	if m.Doc.Width != 120 {
 		t.Fatalf("expected conversation doc width capped at 120, got %d", m.Doc.Width)
 	}
-	compLines, _, footerLine, _ := m.layoutChrome()
+	_, compLines, _, footerLine, _ := m.layoutChrome()
 	if got := xansi.StringWidth(compLines[0]); got != 199 {
 		t.Fatalf("expected composer card to stay full width (199 with left margin), got %d", got)
 	}
@@ -751,7 +751,7 @@ func TestMaxLineWidthConfigAndSlashCommand(t *testing.T) {
 		}
 	}
 	m.Input.SetValue(long150)
-	compLines, _, _, _ = m.layoutChrome()
+	_, compLines, _, _, _ = m.layoutChrome()
 	if len(compLines) < 7 {
 		t.Fatalf("expected 150-char composer text to wrap across 2+ body rows at max_line_width=120, got %d rows", len(compLines))
 	}
@@ -1263,5 +1263,64 @@ func TestShortSessionIDFooterResumeAndAutoTitle(t *testing.T) {
 	}
 	if !strings.Contains(m.Input.Completions[0].Description, "→ /resume") {
 		t.Fatalf("expected /session completion description to show → /resume, got %q", m.Input.Completions[0].Description)
+	}
+}
+
+func TestUpdateAvailableBannerRendering(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(ag.Root, t.TempDir(), ag)
+	m.Width = 120
+	m.Height = 30
+
+	beforeVPH := m.viewportHeight()
+	info := &fhruntime.UpdateInfo{
+		Current:   "0.2.2",
+		Latest:    "0.2.3",
+		URL:       "https://github.com/CameronEllum/nowt/releases/tag/v0.2.3",
+		Available: true,
+	}
+	m.Update(updateAvailableMsg{Info: info})
+	if m.UpdateInfo != info {
+		t.Fatalf("expected UpdateInfo set on model, got %+v", m.UpdateInfo)
+	}
+	if afterVPH := m.viewportHeight(); afterVPH != beforeVPH-1 {
+		t.Fatalf("expected viewportHeight to decrease by 1 with banner, got before=%d after=%d", beforeVPH, afterVPH)
+	}
+	plain := xansi.Strip(m.View().Content)
+	firstLine := strings.SplitN(plain, "\n", 2)[0]
+	for _, want := range []string{"Update available", "v0.2.2", "v0.2.3", "run /update"} {
+		if !strings.Contains(firstLine, want) {
+			t.Fatalf("expected top banner line %q to contain %q", firstLine, want)
+		}
+	}
+
+	foundUpdateComp := false
+	for _, c := range AllSlashCompletions("", false) {
+		if c.Label == "/update" {
+			foundUpdateComp = true
+			break
+		}
+	}
+	if !foundUpdateComp {
+		t.Fatalf("expected /update in AllSlashCompletions")
+	}
+
+	m.Update(selfUpdateDoneMsg{
+		Res: &fhruntime.UpdateResult{
+			Current:  "0.2.2",
+			Latest:   "0.2.3",
+			ExecPath: "/usr/local/bin/nowt",
+			Updated:  true,
+		},
+	})
+	if m.UpdateInfo != nil {
+		t.Fatalf("expected UpdateInfo cleared after update, got %+v", m.UpdateInfo)
+	}
+	if got := m.viewportHeight(); got != beforeVPH {
+		t.Fatalf("expected viewportHeight restored to %d after update, got %d", beforeVPH, got)
+	}
+	if !strings.Contains(m.Doc.PlainText(), "Updated Nowt v0.2.2 → v0.2.3 (/usr/local/bin/nowt). Restart Nowt to run the new version.") {
+		t.Fatalf("expected restart notice in log doc, got:\n%s", m.Doc.PlainText())
 	}
 }

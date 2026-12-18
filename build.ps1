@@ -3,13 +3,25 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
+$tag = ""
+try {
+    $tag = (git describe --tags --abbrev=0 2>$null | Out-String).Trim()
+} catch {
+    $tag = ""
+}
+$ver = "dev"
+if ($tag) {
+    $ver = $tag.TrimStart("v", "V")
+}
+$ldflags = "-s -w -X nowt/internal/runtime.Version=$ver"
+
 $env:CGO_ENABLED = "0"
-go build -o nowt.exe ./cmd/nowt
+go build -ldflags $ldflags -o nowt.exe ./cmd/nowt
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $env:GOOS = "linux"
 $env:GOARCH = "amd64"
-go build -o nowt-linux-amd64 ./cmd/nowt
+go build -ldflags $ldflags -o nowt-linux-amd64 ./cmd/nowt
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "Built nowt.exe and nowt-linux-amd64"
+Write-Host "Built nowt.exe and nowt-linux-amd64 ($ver)"

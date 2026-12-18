@@ -20,18 +20,50 @@ import (
 var gpt6FamilyRe = regexp.MustCompile(`^gpt-(?:[6-9]|\d{2,})(?:[.\-]|$)`)
 
 type ResponsesProvider struct {
-	mu      sync.Mutex
-	wsConn  *websocket.Conn
-	abortFn func()
+	mu          sync.Mutex
+	wsConn      *websocket.Conn
+	abortFn     func()
+	name        string
+	defaultBase string
+	noWS        bool
 }
 
 func NewResponsesProvider() *ResponsesProvider {
-	return &ResponsesProvider{}
+	return &ResponsesProvider{
+		name:        ProviderResponses,
+		defaultBase: DefaultAPIBases[ProviderResponses],
+	}
 }
 
-func (p *ResponsesProvider) Name() string           { return ProviderResponses }
-func (p *ResponsesProvider) DefaultAPIBase() string { return DefaultAPIBases[ProviderResponses] }
-func (p *ResponsesProvider) ImagePart() string      { return "an input_image part" }
+type CodexProvider struct {
+	*ResponsesProvider
+}
+
+func NewCodexProvider() *CodexProvider {
+	return &CodexProvider{
+		ResponsesProvider: &ResponsesProvider{
+			name:        ProviderCodex,
+			defaultBase: DefaultAPIBases[ProviderCodex],
+			noWS:        true,
+		},
+	}
+}
+
+func (p *ResponsesProvider) Name() string {
+	if p.name != "" {
+		return p.name
+	}
+	return ProviderResponses
+}
+
+func (p *ResponsesProvider) DefaultAPIBase() string {
+	if p.defaultBase != "" {
+		return p.defaultBase
+	}
+	return DefaultAPIBases[ProviderResponses]
+}
+
+func (p *ResponsesProvider) ImagePart() string { return "an input_image part" }
 
 func (p *ResponsesProvider) UserMessage(parts []map[string]any) json.RawMessage {
 	b, _ := json.Marshal(map[string]any{
@@ -176,7 +208,7 @@ func (p *ResponsesProvider) Digest(resp *Response, keepReasoning bool) ([]json.R
 }
 
 func (p *ResponsesProvider) Steerable(agent *Agent) bool {
-	if agent == nil || !agent.Steerable || agent.WSOff {
+	if p.noWS || agent == nil || !agent.Steerable || agent.WSOff {
 		return false
 	}
 	mode := agent.Cfg["mid_turn_steering"]
@@ -226,7 +258,7 @@ func (p *ResponsesProvider) buildRequestBody(agent *Agent, cred ResolvedCred) ma
 		reasoning["summary"] = rs
 	}
 
-	plan := cred.Kind == "chatgpt"
+	plan := cred.Kind == "chatgpt" || cred.Kind == "codex" || cred.Kind == "oauth:codex"
 	stream := CfgBool(agent.Cfg, "stream", true) || plan
 
 	body := map[string]any{
