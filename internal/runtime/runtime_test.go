@@ -470,3 +470,19 @@ func TestPlanModeGuardrailAndPlanFile(t *testing.T) {
 		t.Fatalf("expected custom plan file resolved under workdir, got %q", ag2.PlanFilePath())
 	}
 }
+
+func TestCleanAndFallbackSessionTitle(t *testing.T) {
+	cases := map[string]string{
+		"Title: \"Fix EC2 Herdr status.\"\nExtra explanation": "Fix EC2 Herdr status",
+		"`Add Plan Mode`!": "Add Plan Mode",
+		"   ":              "",
+	}
+	for in, want := range cases {
+		if got := CleanSessionTitle(in); got != want {
+			t.Fatalf("CleanSessionTitle(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := FallbackSessionTitle("  inspect\n  failing   tests in runtime  "); got != "inspect failing tests in runtime" {
+		t.Fatalf("unexpected FallbackSessionTitle: %q", got)
+	}
+}

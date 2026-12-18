@@ -1,8 +1,8 @@
 package session
 
 import (
+	"bufio"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,6 +18,40 @@ import (
 )
 
 const TrashedAtSentinel = ".trashed-at"
+
+const crockfordBase32 = "0123456789abcdefghjkmnpqrstvwxyz"
+
+var sessionWords = []string{
+	"moor", "crag", "beck", "tarn", "dale", "fell", "gill", "moss",
+	"tor", "scar", "shaw", "brink", "knoll", "scree", "ridge", "vale",
+	"glen", "heath", "mire", "fen", "cove", "cairn", "weir", "ford",
+	"holm", "wold", "edge", "peak", "pike", "nab", "howe", "rigg",
+	"sike", "burn", "loch", "kyle", "ness", "brae", "cwm", "lynn",
+	"croft", "fold", "garth", "wynd", "snick", "lode", "clough", "slate",
+}
+
+// NewSessionID generates a short readable session ID like "moor-9x" that does not collide under sessionsRoot.
+func NewSessionID(sessionsRoot string) string {
+	for attempt := 0; attempt < 32; attempt++ {
+		var b [4]byte
+		_, _ = rand.Read(b[:])
+		word := sessionWords[int(b[0])%len(sessionWords)]
+		suf := string([]byte{crockfordBase32[b[1]&31], crockfordBase32[b[2]&31]})
+		if attempt >= 24 {
+			suf += string(crockfordBase32[b[3]&31])
+		}
+		sid := word + "-" + suf
+		if sessionsRoot == "" {
+			return sid
+		}
+		if _, err := os.Stat(filepath.Join(sessionsRoot, sid)); os.IsNotExist(err) {
+			return sid
+		}
+	}
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("nowt-%c%c%c", crockfordBase32[b[0]&31], crockfordBase32[b[1]&31], crockfordBase32[b[2]&31])
+}
 
 func SessionsDir() string   { return filepath.Join(platform.NowtHome(), "sessions") }
 func WorkspacesDir() string { return filepath.Join(platform.NowtHome(), "workspaces") }
@@ -239,10 +273,9 @@ func FitEffort(effort string, offered []string) string {
 
 // Create provisions a new session directory under $NOWT_HOME/sessions/<id>/.
 func Create(opts CreateOptions) (string, error) {
-	var randBuf [3]byte
-	_, _ = rand.Read(randBuf[:])
-	sid := fmt.Sprintf("%s-%s", time.Now().Format("20060102-150405"), hex.EncodeToString(randBuf[:]))
-	sessDir := filepath.Join(SessionsDir(), sid)
+	root := SessionsDir()
+	sid := NewSessionID(root)
+	sessDir := filepath.Join(root, sid)
 	if err := platform.EnsurePrivateDir(sessDir); err != nil {
 		return "", err
 	}
@@ -307,6 +340,12 @@ func Info(sessDir string) map[string]any {
 	}
 	info["id"] = filepath.Base(sessDir)
 	info["path"] = sessDir
+	if _, hasTitle := info["title"]; !hasTitle {
+		info["title"] = ""
+	}
+	if prev := FirstPromptSnippet(sessDir); prev != "" {
+		info["preview"] = prev
+	}
 
 	var meta map[string]any
 	if mRaw, err := os.ReadFile(filepath.Join(sessDir, ".state", "meta.json")); err == nil {
@@ -445,26 +484,91 @@ func Trash(sessDir string) error {
 	return os.Rename(sessDir, target)
 }
 
-// FindByPrefix resolves a session ID prefix in $NOWT_HOME/sessions.
-func FindByPrefix(prefix string) (string, error) {
+// FirstPromptSnippet returns a concise cleaned snippet of the first user prompt in sessDir's journal.
+func FirstPromptSnippet(sessDir string) string {
+	f, err := os.Open(filepath.Join(sessDir, "log", "journal.jsonl"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 8192), 256*1024)
+	for lines := 0; lines < 64 && sc.Scan(); lines++ {
+		var ev map[string]any
+		if json.Unmarshal(sc.Bytes(), &ev) != nil {
+			continue
+		}
+		if kind, _ := ev["kind"].(string); kind != "user" {
+			continue
+		}
+		if ctxOnly, _ := ev["context_only"].(bool); ctxOnly {
+			continue
+		}
+		txt, _ := ev["text"].(string)
+		clean := strings.Join(strings.Fields(txt), " ")
+		if clean == "" {
+			continue
+		}
+		r := []rune(clean)
+		if len(r) > 48 {
+			return strings.TrimSpace(string(r[:47])) + "…"
+		}
+		return clean
+	}
+	return ""
+}
+
+// FindByPrefix resolves a session by exact ID, ID prefix, short-ID word or 2-char suffix, or title substring.
+func FindByPrefix(query string) (string, error) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return "", fmt.Errorf("empty session query")
+	}
 	all := AllSessions()
-	var matches []string
+
+	var prefixMatches, partMatches, titleMatches []string
 	for _, s := range all {
 		id, _ := s["id"].(string)
-		if id == prefix {
+		lowID := strings.ToLower(id)
+		if lowID == q {
 			return filepath.Join(SessionsDir(), id), nil
 		}
-		if strings.HasPrefix(id, prefix) {
-			matches = append(matches, id)
+		if strings.HasPrefix(lowID, q) {
+			prefixMatches = append(prefixMatches, id)
+		}
+		if word, suffix, ok := strings.Cut(lowID, "-"); ok {
+			// Match either the short word ("moor"), 2-char suffix ("9x"), or legacy trailing hex segment.
+			lastDash := strings.LastIndex(lowID, "-")
+			tail := lowID[lastDash+1:]
+			if word == q || suffix == q || tail == q || (len(q) >= 2 && strings.HasPrefix(tail, q)) {
+				partMatches = append(partMatches, id)
+			}
+		}
+		if title, _ := s["title"].(string); title != "" && strings.Contains(strings.ToLower(title), q) {
+			titleMatches = append(titleMatches, id)
 		}
 	}
-	if len(matches) == 1 {
-		return filepath.Join(SessionsDir(), matches[0]), nil
+
+	pick := func(matches []string, kind string) (string, bool, error) {
+		if len(matches) == 1 {
+			return filepath.Join(SessionsDir(), matches[0]), true, nil
+		}
+		if len(matches) > 1 {
+			return "", true, fmt.Errorf("ambiguous session %s %q (%d matches: %s)", kind, query, len(matches), strings.Join(matches, ", "))
+		}
+		return "", false, nil
 	}
-	if len(matches) > 1 {
-		return "", fmt.Errorf("ambiguous session prefix %q (%d matches)", prefix, len(matches))
+
+	if path, handled, err := pick(prefixMatches, "prefix"); handled {
+		return path, err
 	}
-	return "", fmt.Errorf("no session matching %q", prefix)
+	if path, handled, err := pick(partMatches, "token"); handled {
+		return path, err
+	}
+	if path, handled, err := pick(titleMatches, "title"); handled {
+		return path, err
+	}
+	return "", fmt.Errorf("no session matching %q", query)
 }
 
 // LatestForCWD returns the most recent session matching cwd (optionally requiring interactive).

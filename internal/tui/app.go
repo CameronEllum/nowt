@@ -55,6 +55,11 @@ type turnDoneMsg struct {
 	Dur     time.Duration
 }
 
+type sessionTitledMsg struct {
+	SessDir string
+	Title   string
+}
+
 type shellDoneMsg struct {
 	Command string
 	Output  string
@@ -133,6 +138,7 @@ type Model struct {
 	NotifySoundStyle  string
 	BusyMode          string
 	PlanMode          bool
+	SessionTitle      string
 	QueuedPrompts     []queuedPrompt
 	BarKind       string
 	MaxLineWidth  int
@@ -169,6 +175,7 @@ type Model struct {
 	soundPlayer       func(ok bool, volume int, style string)
 	lastTermState     xansi.ProgramState
 	tuiLock           *platform.FileLock
+	titleRequested    bool
 }
 
 func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
@@ -211,6 +218,12 @@ func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
 	m.Doc.MathMode = fhruntime.CfgString(cfg, "math_mode", "auto")
 	m.Doc.MathRendererCmd = fhruntime.CfgString(cfg, "math_renderer_cmd", "")
 	m.gitBranch = readGitBranch(cwd)
+	if info := session.Info(sessDir); info != nil {
+		if tStr, _ := info["title"].(string); tStr != "" {
+			m.SessionTitle = tStr
+			m.titleRequested = true
+		}
+	}
 	timeline := export.Timeline(sessDir)
 	if len(timeline) == 0 {
 		m.appendWelcomeBanner()
@@ -445,6 +458,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.playNotifySound(ok)
 		}
 		m.clampScroll()
+		return m, nil
+
+	case sessionTitledMsg:
+		if msg.SessDir == m.SessDir && m.SessionTitle == "" && msg.Title != "" {
+			curTitle := ""
+			if info := session.Info(msg.SessDir); info != nil {
+				curTitle, _ = info["title"].(string)
+			}
+			if curTitle == "" {
+				m.SessionTitle = msg.Title
+				_ = session.SetTitle(msg.SessDir, msg.Title)
+			}
+		}
 		return m, nil
 
 	case tea.MouseMsg:
@@ -1426,16 +1452,38 @@ func (m *Model) startTurn(text string, dataParts []map[string]any) tea.Cmd {
 	m.Doc.AppendUserBand(text, m.TurnCount)
 	m.followBottom()
 
-	return tea.Batch(m.scheduleTick(), func() tea.Msg {
-		start := time.Now()
-		status, summary, err := m.Agent.Submit(context.Background(), text, dataParts, true, nil)
-		return turnDoneMsg{
-			Status:  status,
-			Summary: summary,
-			Err:     err,
-			Dur:     time.Since(start),
-		}
-	})
+	cmds := []tea.Cmd{
+		m.scheduleTick(),
+		func() tea.Msg {
+			start := time.Now()
+			status, summary, err := m.Agent.Submit(context.Background(), text, dataParts, true, nil)
+			return turnDoneMsg{
+				Status:  status,
+				Summary: summary,
+				Err:     err,
+				Dur:     time.Since(start),
+			}
+		},
+	}
+	if !m.titleRequested && m.SessionTitle == "" && session.AutoTitles() && strings.TrimSpace(text) != "" {
+		m.titleRequested = true
+		ag := m.Agent
+		sessDir := m.SessDir
+		prompt := text
+		cmds = append(cmds, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			title, err := ag.GenerateSessionTitle(ctx, prompt)
+			if err != nil || title == "" {
+				title = fhruntime.FallbackSessionTitle(prompt)
+			}
+			if title == "" {
+				return nil
+			}
+			return sessionTitledMsg{SessDir: sessDir, Title: title}
+		})
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) queuePrompt(text string, dataParts []map[string]any) tea.Cmd {
@@ -1507,16 +1555,21 @@ func (m *Model) releaseTUILock() {
 }
 
 func (m *Model) termTitle() string {
-	if m.Busy {
-		if m.PlanMode {
-			return "● nowt (plan) · working"
-		}
-		return "● nowt · working"
-	}
+	base := "nowt"
 	if m.PlanMode {
-		return "nowt · plan"
+		base = "nowt (plan)"
 	}
-	return "nowt"
+	if m.Busy {
+		base = "● " + base
+	}
+	sid := filepath.Base(m.SessDir)
+	if sid != "" && sid != "." && sid != string(filepath.Separator) {
+		base += " · " + sid
+	}
+	if m.SessionTitle != "" {
+		base += " — " + truncateLabel(m.SessionTitle, 36)
+	}
+	return base
 }
 
 func (m *Model) termProgramStatus() *tea.ProgramStatus {
@@ -1847,13 +1900,37 @@ func (m *Model) renderFooter() string {
 	right := StyleFG(p.Dim).Render(ctxPart+"  ") + StyleFG(p.Text).Render("ctrl+p") + StyleFG(p.Dim).Render(" commands · ") + StyleFG(p.Text).Render("?") + StyleFG(p.Dim).Render(" help ")
 
 	rw := lipgloss.Width(right)
-	maxLeft := m.Width - rw - 3
-	if maxLeft < 8 {
-		maxLeft = 8
-	}
 	cwdLabel := m.CWD
 	if m.gitBranch != "" {
 		cwdLabel += ":" + m.gitBranch
+	}
+
+	sessID := filepath.Base(m.SessDir)
+	if sessID == "." || sessID == string(filepath.Separator) {
+		sessID = ""
+	}
+	if sessID != "" {
+		mid := StyleFG(p.Code).Render(sessID)
+		mw := lipgloss.Width(mid)
+		if m.Width >= 14+mw+4+rw {
+			midStart := (m.Width - mw) / 2
+			maxLeft := midStart - 2
+			if limit := m.Width - rw - mw - 4; maxLeft > limit {
+				maxLeft = limit
+			}
+			left := " " + StyleFG(p.Dim).Render(truncateLabel(cwdLabel, maxLeft))
+			lw := lipgloss.Width(left)
+			gap1 := midStart - lw
+			gap2 := (m.Width - rw) - (midStart + mw)
+			if gap1 >= 1 && gap2 >= 1 {
+				return left + strings.Repeat(" ", gap1) + mid + strings.Repeat(" ", gap2) + right
+			}
+		}
+	}
+
+	maxLeft := m.Width - rw - 3
+	if maxLeft < 8 {
+		maxLeft = 8
 	}
 	left := " " + StyleFG(p.Dim).Render(truncateLabel(cwdLabel, maxLeft))
 	lw := lipgloss.Width(left)
@@ -2126,13 +2203,24 @@ const exitScrollbackLines = 10
 
 func writeExitSummary(out, errW io.Writer, doc *LogDocument, sessDir string) {
 	if doc != nil {
-		if sb := strings.TrimSpace(doc.ScrollbackPlain(exitScrollbackLines)); sb != "" {
+		if sb := doc.ScrollbackPlain(exitScrollbackLines); strings.TrimSpace(sb) != "" {
 			_, _ = fmt.Fprintln(out, sb)
 		}
 	}
 	if strings.TrimSpace(sessDir) != "" {
 		id := filepath.Base(sessDir)
-		_, _ = fmt.Fprintf(errW, "\nSession: %s\nPath:    %s\nResume:  nowt --resume %s\n\n", id, sessDir, id)
+		p := DarkPalette
+		if doc != nil && doc.Palette.Accent != "" {
+			p = doc.Palette
+		}
+		label := StyleFG(p.Dim)
+		_, _ = fmt.Fprintf(
+			errW,
+			"\n%s %s\n%s %s\n%s %s\n\n",
+			label.Render("Session:"), StyleFGBold(p.Accent).Render(id),
+			label.Render("Path:   "), StyleFGBold(p.Text).Render(sessDir),
+			label.Render("Resume: "), StyleFGBold(p.Code).Render("nowt --resume "+id),
+		)
 	}
 }
 

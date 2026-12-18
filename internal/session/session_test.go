@@ -99,6 +99,68 @@ func TestGlobalAgentsSkillsDirectiveAndActiveTUILock(t *testing.T) {
 	}
 }
 
+func TestShortSessionIDsAndFlexibleFind(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	work := t.TempDir()
+
+	// Create deterministic session folders covering word, 2-char suffix, and ambiguity checks.
+	makeSess := func(id, title, journalPrompt string) string {
+		dir := filepath.Join(SessionsDir(), id)
+		_ = os.MkdirAll(filepath.Join(dir, "log"), 0o700)
+		_ = os.MkdirAll(filepath.Join(dir, ".state"), 0o700)
+		_ = AtomicWriteJSON(filepath.Join(dir, "session.json"), map[string]any{
+			"id": id, "cwd": work, "title": title,
+		})
+		if journalPrompt != "" {
+			_ = os.WriteFile(filepath.Join(dir, "log", "journal.jsonl"), []byte(`{"kind":"user","text":"`+journalPrompt+`"}`+"\n"), 0o600)
+		}
+		return dir
+	}
+
+	sid := NewSessionID(SessionsDir())
+	word, suf, ok := func() (string, string, bool) {
+		for i := 0; i < len(sid); i++ {
+			if sid[i] == '-' {
+				return sid[:i], sid[i+1:], true
+			}
+		}
+		return "", "", false
+	}()
+	if !ok || len(word) < 3 || len(suf) != 2 {
+		t.Fatalf("expected <word>-<2chars> short ID, got %q", sid)
+	}
+
+	d1 := makeSess("moor-9x", "Fix EC2 deploy", "")
+	d2 := makeSess("crag-7k", "", "Investigate memory leak in worker")
+	makeSess("beck-9x", "Another task", "")
+
+	// Exact, prefix, word-only, and title matches resolve unambiguously.
+	for _, q := range []string{"moor-9x", "moor", "crag", "7k", "EC2 deploy"} {
+		got, err := FindByPrefix(q)
+		if err != nil {
+			t.Fatalf("FindByPrefix(%q) failed: %v", q, err)
+		}
+		want := d1
+		if q == "crag" || q == "7k" {
+			want = d2
+		}
+		if got != want {
+			t.Fatalf("FindByPrefix(%q) = %q, want %q", q, got, want)
+		}
+	}
+
+	// Shared 2-char suffix ("9x" on moor-9x and beck-9x) reports ambiguity clearly.
+	if _, err := FindByPrefix("9x"); err == nil || !containsAll(err.Error(), "ambiguous", "moor-9x", "beck-9x") {
+		t.Fatalf("expected ambiguous error listing moor-9x and beck-9x, got %v", err)
+	}
+
+	// Preview falls back to first journal user prompt when title is empty.
+	info := Info(d2)
+	if prev, _ := info["preview"].(string); prev != "Investigate memory leak in worker" {
+		t.Fatalf("expected first-prompt preview, got %q", prev)
+	}
+}
+
 func containsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
 		found := false

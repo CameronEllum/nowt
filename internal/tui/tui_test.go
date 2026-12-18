@@ -1061,8 +1061,26 @@ func TestExitSummaryRetainsTenLinesAndClearSession(t *testing.T) {
 	}
 
 	errText := errBuf.String()
-	if !strings.HasPrefix(errText, "\nSession: 20261217-011200-abcd\n") || !strings.Contains(errText, "Resume:  nowt --resume 20261217-011200-abcd\n") || !strings.HasSuffix(errText, "\n\n") {
-		t.Fatalf("unexpected formatted session block:\n%q", errText)
+	wantStyled := fmt.Sprintf(
+		"\n%s %s\n%s %s\n%s %s\n\n",
+		StyleFG(DarkPalette.Dim).Render("Session:"), StyleFGBold(DarkPalette.Accent).Render("20261217-011200-abcd"),
+		StyleFG(DarkPalette.Dim).Render("Path:   "), StyleFGBold(DarkPalette.Text).Render(sessDir),
+		StyleFG(DarkPalette.Dim).Render("Resume: "), StyleFGBold(DarkPalette.Code).Render("nowt --resume 20261217-011200-abcd"),
+	)
+	if errText != wantStyled {
+		t.Fatalf("unexpected styled session block:\ngot:  %q\nwant: %q", errText, wantStyled)
+	}
+	plainErr := xansi.Strip(errText)
+	if !strings.HasPrefix(plainErr, "\nSession: 20261217-011200-abcd\n") || !strings.Contains(plainErr, "Resume:  nowt --resume 20261217-011200-abcd\n") || !strings.HasSuffix(plainErr, "\n\n") {
+		t.Fatalf("unexpected formatted session block:\n%q", plainErr)
+	}
+
+	logoDoc := NewLogDocument(DarkPalette, 100)
+	logoDoc.AppendHeader("n o w t", "")
+	var logoOut, logoErr strings.Builder
+	writeExitSummary(&logoOut, &logoErr, logoDoc, "")
+	if !strings.HasPrefix(logoOut.String(), " ╭───╮\n │ ╱ │  n o w t\n ╰───╯\n") {
+		t.Fatalf("expected leading space preserved on exit logo, got:\n%q", logoOut.String())
 	}
 }
 
@@ -1086,7 +1104,7 @@ func TestPlanModeToggleCommandsAndHerdrOSC7501(t *testing.T) {
 	if meta := m.composerMeta(ag.CfgSnapshot()); meta.Mode != "Plan" {
 		t.Fatalf("expected composerMeta.Mode=Plan, got %q", meta.Mode)
 	}
-	if v := m.View(); v.WindowTitle != "nowt · plan" || v.ProgramStatus == nil || v.ProgramStatus.State != tea.ProgramStateIdle {
+	if v := m.View(); v.WindowTitle != "nowt (plan) · "+filepath.Base(ag.Root) || v.ProgramStatus == nil || v.ProgramStatus.State != tea.ProgramStateIdle {
 		t.Fatalf("unexpected idle plan view metadata: title=%q status=%+v", v.WindowTitle, v.ProgramStatus)
 	}
 
@@ -1105,7 +1123,7 @@ func TestPlanModeToggleCommandsAndHerdrOSC7501(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "test-key")
 	m.submitMessage("inspect repo", nil)
 	vWork := m.View()
-	if vWork.WindowTitle != "● nowt (plan) · working" || vWork.ProgramStatus == nil || vWork.ProgramStatus.State != tea.ProgramStateWorking {
+	if vWork.WindowTitle != "● nowt (plan) · "+filepath.Base(ag.Root) || vWork.ProgramStatus == nil || vWork.ProgramStatus.State != tea.ProgramStateWorking {
 		t.Fatalf("unexpected working view metadata: title=%q status=%+v", vWork.WindowTitle, vWork.ProgramStatus)
 	}
 	if seq := xansi.SetProgramStatus(*vWork.ProgramStatus); !strings.Contains(seq, "\x1b]7501;") || !strings.Contains(seq, "state=working") || !strings.Contains(seq, "app=nowt") {
@@ -1160,5 +1178,90 @@ func TestConfigSlashCommand(t *testing.T) {
 	plain = m.Doc.PlainText()
 	if !strings.Contains(plain, "max_line_width: 110") || !strings.Contains(plain, "plan_mode: true") {
 		t.Fatalf("expected /config to render global & session YAML, got:\n%s", plain)
+	}
+}
+
+func TestShortSessionIDFooterResumeAndAutoTitle(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	work := t.TempDir()
+	sessDir, err := session.Create(session.CreateOptions{CWD: work, Interactive: true, Project: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := filepath.Base(sessDir)
+	ag := fhruntime.NewAgent(sessDir)
+	m := NewModel(sessDir, work, ag)
+	m.Width, m.Height = 120, 30
+	defer m.releaseTUILock()
+
+	// Footer displays the short session ID centered between cwd and help hint.
+	footer := xansi.Strip(m.renderFooter())
+	if !strings.Contains(footer, sid) || xansi.StringWidth(footer) != 120 {
+		t.Fatalf("expected 120-col footer containing session ID %q, got %q (w=%d)", sid, footer, xansi.StringWidth(footer))
+	}
+
+	// Background auto-title message updates SessionTitle, session.json, and window title,
+	// without overwriting if user manually renames afterward.
+	m.Update(sessionTitledMsg{SessDir: sessDir, Title: "Fix EC2 Herdr status"})
+	if m.SessionTitle != "Fix EC2 Herdr status" {
+		t.Fatalf("expected SessionTitle set, got %q", m.SessionTitle)
+	}
+	if !strings.Contains(m.View().WindowTitle, sid+" — Fix EC2 Herdr status") {
+		t.Fatalf("expected window title with ID and title, got %q", m.View().WindowTitle)
+	}
+
+	// /session resolves to resume, and /resume omits directory and aligns 3-digit turn count before name.
+	if name, _, ok := ResolveSlashCommand("/session"); !ok || name != "resume" {
+		t.Fatalf("expected /session -> resume alias, got %q ok=%v", name, ok)
+	}
+	otherDir, err := session.Create(session.CreateOptions{CWD: work, Interactive: true, Project: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = session.SetTitle(otherDir, "Other session")
+	otherID := filepath.Base(otherDir)
+
+	m.handleSlashCommand("/session")
+	if m.Modal == nil || len(m.Modal.Options) < 2 {
+		t.Fatalf("expected /session modal with >=2 session options")
+	}
+	var foundCur *SelectOption
+	var otherIdx = -1
+	for i := range m.Modal.Options {
+		opt := &m.Modal.Options[i]
+		if opt.Detail != "" {
+			t.Fatalf("expected no directory detail in /resume modal, got %q", opt.Detail)
+		}
+		if opt.ID == sid {
+			foundCur = opt
+		}
+		if opt.ID == otherID {
+			otherIdx = i
+		}
+	}
+	wantCur := fmt.Sprintf("%-9s  %3d  %s", sid, 0, "Fix EC2 Herdr status")
+	if foundCur == nil || foundCur.Label != wantCur {
+		t.Fatalf("unexpected /resume row label: got %+v, want %q", foundCur, wantCur)
+	}
+
+	// Pressing Ctrl-D on non-current session deletes it to trash and refreshes the modal.
+	m.Modal.Cursor = otherIdx
+	m.Update(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	if _, statErr := os.Stat(otherDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected Ctrl-D to move %s to trash, statErr=%v", otherID, statErr)
+	}
+	if m.Modal == nil || len(m.Modal.Options) != 1 || m.Modal.Options[0].ID != sid {
+		t.Fatalf("expected modal refreshed with remaining current session, got %+v", m.Modal)
+	}
+
+	// Alias commands (e.g. /session -> /resume) appear in slash autocomplete and display their canonical target.
+	m.Modal = nil
+	m.Input.SetValue("/ses")
+	m.Input.RefreshCompletions(nil, AllSlashCompletions("", false))
+	if m.Input.CompKind != "slash" || len(m.Input.Completions) == 0 || m.Input.Completions[0].Label != "/session" {
+		t.Fatalf("expected /session completion for /ses, got kind=%q hits=%+v", m.Input.CompKind, m.Input.Completions)
+	}
+	if !strings.Contains(m.Input.Completions[0].Description, "→ /resume") {
+		t.Fatalf("expected /session completion description to show → /resume, got %q", m.Input.Completions[0].Description)
 	}
 }

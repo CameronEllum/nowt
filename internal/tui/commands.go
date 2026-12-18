@@ -43,7 +43,7 @@ var BuiltinSlashCommands = []SlashCommandSpec{
 	{Name: "thinking", Description: "Toggle reasoning visibility", BusyOK: true},
 	{Name: "export", Description: "Export session to Markdown or HTML", BusyOK: false},
 	{Name: "new", Description: "Start a fresh session in this folder", BusyOK: false},
-	{Name: "resume", Description: "Switch to another session (p pin, a archive, d delete)", BusyOK: false},
+	{Name: "resume", Description: "Switch to another session (ctrl+p pin, ctrl+a archive, ctrl+d/del delete)", BusyOK: false},
 	{Name: "rename", Description: "Set or clear session title", BusyOK: false},
 	{Name: "status", Description: "Show model, provider, auth, MCP, and context status", BusyOK: true},
 	{Name: "config", Description: "Show config paths & YAML (or /config edit | path)", BusyOK: true},
@@ -69,9 +69,10 @@ var BuiltinSlashCommands = []SlashCommandSpec{
 }
 
 var slashAliases = map[string]string{
-	"exit":   "quit",
-	"clear":  "new",
-	"branch": "fork",
+	"exit":    "quit",
+	"clear":   "new",
+	"branch":  "fork",
+	"session": "resume",
 }
 
 var builtinTakenNames = func() []string {
@@ -115,11 +116,30 @@ func IsSlashBusyOK(name string) bool {
 
 func AllSlashCompletions(cwd string, project bool) []CompletionItem {
 	var out []CompletionItem
+	descByName := make(map[string]string, len(BuiltinSlashCommands))
 	for _, c := range BuiltinSlashCommands {
+		descByName[c.Name] = c.Description
 		out = append(out, CompletionItem{
 			Label:       "/" + c.Name,
 			Description: c.Description,
 			Insert:      "/" + c.Name + " ",
+		})
+	}
+	aliasNames := make([]string, 0, len(slashAliases))
+	for alias := range slashAliases {
+		aliasNames = append(aliasNames, alias)
+	}
+	sort.Strings(aliasNames)
+	for _, alias := range aliasNames {
+		target := slashAliases[alias]
+		desc := "→ /" + target
+		if td := descByName[target]; td != "" {
+			desc = fmt.Sprintf("→ /%s  %s", target, td)
+		}
+		out = append(out, CompletionItem{
+			Label:       "/" + alias,
+			Description: desc,
+			Insert:      "/" + alias + " ",
 		})
 	}
 	for _, uc := range usercommands.Available(cwd, project, builtinTakenNames) {
@@ -703,10 +723,14 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 func (m *Model) applyRename(title string) tea.Cmd {
 	if err := session.SetTitle(m.SessDir, title); err != nil {
 		m.Doc.AppendNotice("Could not rename session: "+err.Error(), false)
-	} else if title == "" {
-		m.Doc.AppendNotice("Cleared session title.", true)
 	} else {
-		m.Doc.AppendNotice("Session renamed to "+title+".", true)
+		m.SessionTitle = title
+		m.titleRequested = title != ""
+		if title == "" {
+			m.Doc.AppendNotice("Cleared session title.", true)
+		} else {
+			m.Doc.AppendNotice("Session renamed to "+title+".", true)
+		}
 	}
 	m.followBottom()
 	return nil
@@ -1536,6 +1560,14 @@ func (m *Model) switchSession(sessDir string) tea.Cmd {
 	m.NotifySoundStyle = platform.NormalizeNotifySoundStyle(fhruntime.CfgString(ag.Cfg, "notify_sound_style", platform.DefaultNotifySoundStyle))
 	m.BusyMode = normalizeBusyMode(fhruntime.CfgString(ag.Cfg, "busy_submit_mode", "queue"))
 	m.PlanMode = ag.PlanMode()
+	m.SessionTitle = ""
+	m.titleRequested = false
+	if info := session.Info(sessDir); info != nil {
+		if tStr, _ := info["title"].(string); tStr != "" {
+			m.SessionTitle = tStr
+			m.titleRequested = true
+		}
+	}
 	m.QueuedPrompts = nil
 	m.acquireTUILock(sessDir)
 	cmdLvl := m.Doc.CommandLevel
@@ -1561,56 +1593,86 @@ func (m *Model) openResumeModal() tea.Cmd {
 			continue
 		}
 		title, _ := s["title"].(string)
-		lbl := id
-		if title != "" {
-			lbl = title + " (" + id + ")"
+		preview, _ := s["preview"].(string)
+		turns, _ := s["turns"].(int)
+		name := title
+		if name == "" {
+			name = preview
 		}
+		if name == "" {
+			name = "(untitled)"
+		}
+		lbl := fmt.Sprintf("%-9s  %3d  %s", id, turns, truncateLabel(name, 46))
 		tag := ""
 		if id == curID {
 			tag = "current"
 		} else if s["pinned"] == true {
 			tag = "pinned"
 		}
-		cwdStr, _ := s["cwd"].(string)
-		turns, _ := s["turns"].(int)
 		opts = append(opts, SelectOption{
-			ID:     id,
-			Label:  lbl,
-			Tag:    tag,
-			Detail: fmt.Sprintf("%d turns · %s", turns, cwdStr),
-			Value:  s,
+			ID:         id,
+			Label:      lbl,
+			Tag:        tag,
+			Searchable: id + " " + name,
+			Value:      s,
 		})
 	}
 	if len(opts) == 0 {
 		m.Doc.AppendNotice("No sessions available to resume.", false)
 		return nil
 	}
-	modal := NewSelectModal("resume", "Resume session", "Select a session in your history", opts, true, func(act ModalAction) {
+	var modal *ModalState
+	reopen := func(prevCur int) {
+		m.openResumeModal()
+		if m.Modal != nil && len(m.Modal.Filtered) > 0 {
+			if prevCur >= len(m.Modal.Filtered) {
+				prevCur = len(m.Modal.Filtered) - 1
+			}
+			if prevCur < 0 {
+				prevCur = 0
+			}
+			m.Modal.Cursor = prevCur
+			if m.Modal.Filtered[m.Modal.Cursor].Header {
+				m.Modal.MoveCursor(1)
+			}
+		}
+	}
+	modal = NewSelectModal("resume", "Resume session", "Select a session in your history", opts, true, func(act ModalAction) {
 		if !act.Confirmed || act.Option == nil {
 			return
 		}
+		prevCur := modal.Cursor
 		id := act.Option.ID
 		d := filepath.Join(session.SessionsDir(), id)
 		switch act.Extra {
-		case "d":
-			if d != m.SessDir {
-				_ = session.Trash(d)
+		case "ctrl+d", "delete":
+			if d == m.SessDir {
+				m.Doc.AppendNotice("Cannot delete the active session.", false)
+				reopen(prevCur)
+				return
+			}
+			if err := session.Trash(d); err != nil {
+				m.Doc.AppendNotice("Could not delete "+id+": "+err.Error(), false)
+			} else {
 				m.Doc.AppendNotice("Moved session "+id+" to trash.", true)
 			}
-		case "a":
+			reopen(prevCur)
+		case "ctrl+a":
 			toggleSessionFlag(d, "archived")
 			m.Doc.AppendNotice("Toggled archive for "+id+".", true)
-		case "p":
+			reopen(prevCur)
+		case "ctrl+p":
 			toggleSessionFlag(d, "pinned")
 			m.Doc.AppendNotice("Toggled pin for "+id+".", true)
+			reopen(prevCur)
 		default:
 			if d != m.SessDir {
 				m.switchSession(d)
 			}
 		}
 	})
-	modal.ExtraKeys = map[string]string{"p": "pin", "a": "archive", "d": "delete"}
-	modal.ExtraOrder = []string{"p", "a", "d"}
+	modal.ExtraKeys = map[string]string{"ctrl+p": "pin", "ctrl+a": "archive", "ctrl+d": "delete", "delete": ""}
+	modal.ExtraOrder = []string{"ctrl+p", "ctrl+a", "ctrl+d"}
 	m.Modal = modal
 	return nil
 }
