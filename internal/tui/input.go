@@ -759,9 +759,7 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 	glyphStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(promptCol)).Bold(true)
 	tokStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Code)).Bold(true)
 	cursorStyle := lipgloss.NewStyle().Background(lipgloss.Color(p.Text)).Foreground(bandBG)
-	topBar := lipgloss.NewStyle().Foreground(lipgloss.Color(barCol)).Render("▖")
-	lhsBar := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(barCol)).Render("▌")
-	botBar := lipgloss.NewStyle().Foreground(lipgloss.Color(barCol)).Render("▘")
+	lhsBar := lipgloss.NewStyle().Foreground(lipgloss.Color(barCol)).Render("┃")
 
 	cardW := width - 2
 	if cardW < 16 {
@@ -781,9 +779,9 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 		textContentW = maxInt(10, m.MaxTextWidth-5)
 	}
 	ruleRow := leftMargin + StyleFG(p.Rule).Render(strings.Repeat("─", cardW))
-	topRow := leftMargin + topBar + lipgloss.NewStyle().Foreground(bandBG).Render(strings.Repeat("▄", innerTotal))
+	topRow := leftMargin + lhsBar + bandStyle.Render(strings.Repeat(" ", innerTotal))
 	spacerRow := leftMargin + lhsBar + bandStyle.Render(strings.Repeat(" ", innerTotal))
-	botRow := leftMargin + botBar + lipgloss.NewStyle().Foreground(bandBG).Render(strings.Repeat("▀", innerTotal))
+	botRow := leftMargin + lhsBar + bandStyle.Render(strings.Repeat(" ", innerTotal))
 
 	renderCardRow := func(prefixStyled string, prefixW int, contentStyled string) string {
 		used := 2 + prefixW + xansi.StringWidth(contentStyled)
@@ -843,14 +841,6 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 	}
 
 	var out []string
-	out = append(out, ruleRow, topRow)
-	out = append(out, body...)
-	if !meta.Empty() {
-		out = append(out, spacerRow)
-		out = append(out, renderCardRow("", 0, renderComposerMeta(meta, p, bandBG, isShell, maxInt(8, contentW))))
-	}
-	out = append(out, botRow)
-
 	if len(m.Completions) > 0 {
 		maxShow := 8
 		if len(m.Completions) < maxShow {
@@ -864,21 +854,46 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 		if end > len(m.Completions) {
 			end = len(m.Completions)
 		}
+		maxLbl := 0
+		for i := start; i < end; i++ {
+			if lw := xansi.StringWidth(m.Completions[i].Label); lw > maxLbl {
+				maxLbl = lw
+			}
+		}
+		if maxLbl > 24 {
+			maxLbl = 24
+		}
 		for i := start; i < end; i++ {
 			c := m.Completions[i]
 			mark := "  "
-			lbl := StyleFG(p.Text).Render(c.Label)
+			padded := c.Label
+			if pad := maxLbl - xansi.StringWidth(padded); pad > 0 {
+				padded += strings.Repeat(" ", pad)
+			}
+			lbl := StyleFG(p.Text).Render(padded)
 			if i == m.CompIdx {
 				mark = StyleFGBold(p.Accent).Render("▸ ")
-				lbl = StyleFGBold(p.Accent).Render(c.Label)
+				lbl = StyleFGBold(p.Accent).Render(padded)
 			}
 			desc := ""
 			if c.Description != "" {
-				desc = "  " + StyleFG(p.Dim).Render(truncateLabel(c.Description, width-30))
+				descW := width - maxLbl - 8
+				if descW < 12 {
+					descW = 12
+				}
+				desc = "  " + StyleFG(p.Dim).Render(truncateLabel(c.Description, descW))
 			}
 			out = append(out, "  "+mark+lbl+desc)
 		}
 	}
+
+	out = append(out, ruleRow, topRow)
+	out = append(out, body...)
+	if !meta.Empty() {
+		out = append(out, spacerRow)
+		out = append(out, renderCardRow("", 0, renderComposerMeta(meta, p, bandBG, isShell, maxInt(8, contentW))))
+	}
+	out = append(out, botRow)
 	return out
 }
 

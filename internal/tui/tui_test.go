@@ -490,6 +490,20 @@ func TestBracketedPasteAndSlashCompletionCaching(t *testing.T) {
 	if len(m.Input.Completions) == 0 || m.Input.Completions[0].Label != "/sound" {
 		t.Fatalf("expected fuzzy slash match '/sound' for '/snd', got %+v", m.Input.Completions)
 	}
+	compRendered := m.Input.RenderLines(60, DarkPalette, "Ask", true)
+	soundIdx, inputIdx := -1, -1
+	for i, ln := range compRendered {
+		plain := xansi.Strip(ln)
+		if soundIdx == -1 && strings.Contains(plain, "/sound") {
+			soundIdx = i
+		}
+		if inputIdx == -1 && strings.Contains(plain, "/snd") {
+			inputIdx = i
+		}
+	}
+	if soundIdx < 0 || inputIdx < 0 || soundIdx >= inputIdx {
+		t.Fatalf("expected completions rendered above edit box, soundIdx=%d inputIdx=%d", soundIdx, inputIdx)
+	}
 
 	// Bracketed paste collapses large content into an atomic token and preserves newlines on Expand.
 	m.Input.Clear()
@@ -657,22 +671,25 @@ func TestDelineatedUserAndReplyBars(t *testing.T) {
 		}
 	}
 	if len(comp) != 6 {
-		t.Fatalf("expected 6 composer rows (rule, top half, input, spacer, attrs, bottom half), got %d", len(comp))
+		t.Fatalf("expected 6 composer rows (rule, top pad, input, spacer, attrs, bottom pad), got %d", len(comp))
 	}
 	if !strings.HasPrefix(xansi.Strip(comp[0]), " ───") {
 		t.Fatalf("expected thin rule above composer, got %q", xansi.Strip(comp[0]))
 	}
-	if !strings.HasPrefix(xansi.Strip(comp[1]), " ▖▄▄") || !strings.HasPrefix(xansi.Strip(comp[5]), " ▘▀▀") {
-		t.Fatalf("expected half-height ▄/▀ edges on composer, got top=%q bot=%q", xansi.Strip(comp[1]), xansi.Strip(comp[5]))
+	if !strings.HasPrefix(xansi.Strip(comp[1]), " ┃ ") || strings.TrimSpace(strings.TrimPrefix(xansi.Strip(comp[1]), " ┃")) != "" {
+		t.Fatalf("expected full-height blank top pad row with ┃ border, got %q", xansi.Strip(comp[1]))
 	}
-	if strings.TrimSpace(strings.TrimPrefix(xansi.Strip(comp[3]), " ▌")) != "" {
+	if !strings.HasPrefix(xansi.Strip(comp[5]), " ┃ ") || strings.TrimSpace(strings.TrimPrefix(xansi.Strip(comp[5]), " ┃")) != "" {
+		t.Fatalf("expected full-height blank bottom pad row with ┃ border, got %q", xansi.Strip(comp[5]))
+	}
+	if strings.TrimSpace(strings.TrimPrefix(xansi.Strip(comp[3]), " ┃")) != "" {
 		t.Fatalf("expected blank spacer row between input and attributes, got %q", xansi.Strip(comp[3]))
 	}
 	if !strings.Contains(xansi.Strip(comp[4]), "Nowt · DeepSeek V4.1 Flash OpenCode Go · high") {
 		t.Fatalf("expected OpenCode-style model attributes row, got %q", xansi.Strip(comp[4]))
 	}
-	if !strings.HasPrefix(xansi.Strip(comp[2]), " ▌  ") {
-		t.Fatalf("expected composer to have LHS ' ▌  ' bar, got %q", xansi.Strip(comp[2]))
+	if !strings.HasPrefix(xansi.Strip(comp[2]), " ┃  ") {
+		t.Fatalf("expected composer to have LHS ' ┃  ' bar, got %q", xansi.Strip(comp[2]))
 	}
 }
 
