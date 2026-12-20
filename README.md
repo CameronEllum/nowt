@@ -189,6 +189,8 @@ Stop eager models from editing files before a design is ready—without adding e
 | `Ctrl+F` / `Ctrl+R` | Search transcript / reverse search input history |
 | `Ctrl+G` / `Ctrl+V` | Edit draft in `$EDITOR` / paste clipboard image |
 | `Ctrl+J` / `Alt+Enter` | Insert newline in composer |
+| `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`) | Undo / redo edit in the composer |
+
 | `Esc Esc` | Rewind workspace files or conversation to a checkpoint |
 | `Esc` / `Ctrl+C` ×2 | Stop current turn / exit |
 | `?` (empty input) | Show shortcut sheet |

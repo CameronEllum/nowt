@@ -559,6 +559,7 @@ func (m *ModalState) renderCard(width, height int, p Palette) ([]string, int) {
 			{"Alt+P", "Switch model"},
 			{"Esc Esc", "Rewind files or conversation to checkpoint"},
 			{"Ctrl-C (twice)", "Cancel turn or exit"},
+			{"Ctrl-Z / Ctrl-Shift-Z", "Undo / redo edit in composer"},
 			{"?", "Toggle this shortcut sheet"},
 		}
 		for _, pair := range shortcuts {

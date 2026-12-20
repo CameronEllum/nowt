@@ -1321,6 +1321,12 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "x":
 			m.Input.DeleteForward()
 			return m, nil
+		case "ctrl+z":
+			m.Input.Undo()
+			return m, nil
+		case "ctrl+shift+z", "ctrl+y":
+			m.Input.Redo()
+			return m, nil
 		case "b":
 			m.Input.MoveWordLeft()
 			return m, nil
@@ -1377,6 +1383,10 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.Input.KillToStart()
 	case "ctrl+k":
 		m.Input.KillToEnd()
+	case "ctrl+z":
+		m.Input.Undo()
+	case "ctrl+shift+z", "ctrl+y":
+		m.Input.Redo()
 	case "ctrl+w", "alt+backspace":
 		m.Input.BackspaceWord()
 	case "alt+left", "alt+b":

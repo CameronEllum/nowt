@@ -1720,3 +1720,103 @@ func TestClickComposerMetaActions(t *testing.T) {
 		t.Fatalf("expected clicking session ID to open resume modal, got %+v", m.Modal)
 	}
 }
+
+func TestComposerUndoRedo(t *testing.T) {
+	// Typing: grouped within the undo window, one step per pause.
+	inp := NewInputModel(t.TempDir(), false)
+	inp.InsertText("a", false)
+	inp.InsertText("b", false)
+	if inp.Value() != "ab" {
+		t.Fatalf("expected ab, got %q", inp.Value())
+	}
+	inp.lastEditAt = time.Now().Add(-2 * UndoGroupWindow)
+	inp.InsertText("c", false)
+	if inp.Value() != "abc" {
+		t.Fatalf("expected abc, got %q", inp.Value())
+	}
+	if !inp.Undo() || inp.Value() != "ab" {
+		t.Fatalf("expected undo to ab, got %q", inp.Value())
+	}
+	if !inp.Undo() || inp.Value() != "" {
+		t.Fatalf("expected undo to empty, got %q", inp.Value())
+	}
+	if inp.Undo() {
+		t.Fatalf("expected no more undo steps, got %q", inp.Value())
+	}
+	if !inp.Redo() || inp.Value() != "ab" {
+		t.Fatalf("expected redo to ab, got %q", inp.Value())
+	}
+	if !inp.Redo() || inp.Value() != "abc" {
+		t.Fatalf("expected redo to abc, got %q", inp.Value())
+	}
+	if inp.Redo() {
+		t.Fatalf("expected no more redo steps")
+	}
+
+	// Paste-token insertion is one atomic undo step.
+	inp2 := NewInputModel(t.TempDir(), false)
+	tok := inp2.InsertText("line1\nline2\nline3\nline4\nline5\nline6", true)
+	if tok == "" || len(inp2.Tokens) != 1 {
+		t.Fatalf("expected paste token, got tok=%q tokens=%d", tok, len(inp2.Tokens))
+	}
+	if !inp2.Undo() || inp2.Value() != "" || len(inp2.Tokens) != 0 {
+		t.Fatalf("expected undo to remove paste token, got %q tokens=%d", inp2.Value(), len(inp2.Tokens))
+	}
+	if !inp2.Redo() || inp2.Value() != tok || len(inp2.Tokens) != 1 {
+		t.Fatalf("expected redo to restore paste token, got %q tokens=%d", inp2.Value(), len(inp2.Tokens))
+	}
+
+	// Backspace, kill-to-start, and completion accept each undo cleanly.
+	inp3 := NewInputModel(t.TempDir(), false)
+	inp3.SetValue("hello")
+	inp3.Backspace()
+	if inp3.Value() != "hell" {
+		t.Fatalf("expected hell after backspace, got %q", inp3.Value())
+	}
+	if !inp3.Undo() || inp3.Value() != "hello" {
+		t.Fatalf("expected undo to restore hello, got %q", inp3.Value())
+	}
+	inp3.KillToStart()
+	if inp3.Value() != "" {
+		t.Fatalf("expected kill to clear line, got %q", inp3.Value())
+	}
+	if !inp3.Undo() || inp3.Value() != "hello" {
+		t.Fatalf("expected undo to restore killed line, got %q", inp3.Value())
+	}
+	inp3.SetValue("/mod")
+	inp3.Pos = len([]rune("/mod"))
+	inp3.RefreshCompletions(nil, []CompletionItem{{Label: "/model", Insert: "/model "}})
+	if !inp3.AcceptCompletion() || inp3.Value() != "/model " {
+		t.Fatalf("expected completion to insert /model , got %q", inp3.Value())
+	}
+	if !inp3.Undo() || inp3.Value() != "/mod" {
+		t.Fatalf("expected undo to restore /mod, got %q", inp3.Value())
+	}
+}
+
+func TestCtrlZUndoRedoKeys(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+
+	m.Input.SetValue("abc")
+	m.Input.Backspace()
+	if m.Input.Value() != "ab" {
+		t.Fatalf("expected ab after backspace, got %q", m.Input.Value())
+	}
+	m.Update(tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl})
+	if m.Input.Value() != "abc" {
+		t.Fatalf("expected Ctrl+Z to undo to abc, got %q", m.Input.Value())
+	}
+	m.Update(tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl | tea.ModShift})
+	if m.Input.Value() != "ab" {
+		t.Fatalf("expected Ctrl+Shift+Z to redo to ab, got %q", m.Input.Value())
+	}
+	m.Update(tea.KeyPressMsg{Code: 'z', Mod: tea.ModCtrl})
+	m.Update(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl})
+	if m.Input.Value() != "ab" {
+		t.Fatalf("expected Ctrl+Y to redo to ab, got %q", m.Input.Value())
+	}
+}

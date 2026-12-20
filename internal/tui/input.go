@@ -299,6 +299,20 @@ type MetaSpan struct {
 	End    int
 }
 
+const (
+	UndoCap         = 100
+	UndoGroupWindow = 400 * time.Millisecond
+)
+
+// editSnapshot captures composer state for one undo/redo step.
+type editSnapshot struct {
+	Runes       []rune
+	Pos         int
+	Tokens      map[string]PlaceholderToken
+	NextPasteID int
+	NextImageID int
+}
+
 type InputModel struct {
 	Runes       []rune
 	Pos         int
@@ -310,6 +324,10 @@ type InputModel struct {
 	ShellMode    bool
 	MaxTextWidth int
 	History      *ProjectHistory
+	undo            []editSnapshot
+	redo            []editSnapshot
+	lastEditAt      time.Time
+	lastEditWasType bool
 
 	// Popups (completion or Ctrl-R history search)
 	Completions  []CompletionItem
@@ -342,6 +360,7 @@ func (m *InputModel) Value() string {
 }
 
 func (m *InputModel) SetValue(s string) {
+	m.pushUndo(false)
 	m.Runes = []rune(s)
 	m.Pos = len(m.Runes)
 	m.Completions = nil
@@ -358,6 +377,90 @@ func (m *InputModel) Clear() {
 	if m.History != nil {
 		m.History.ResetCursor()
 	}
+	m.undo = nil
+	m.redo = nil
+	m.lastEditAt = time.Time{}
+	m.lastEditWasType = false
+}
+
+func (m *InputModel) snapshot() editSnapshot {
+	toks := make(map[string]PlaceholderToken, len(m.Tokens))
+	for k, v := range m.Tokens {
+		toks[k] = v
+	}
+	return editSnapshot{
+		Runes:       append([]rune(nil), m.Runes...),
+		Pos:         m.Pos,
+		Tokens:      toks,
+		NextPasteID: m.NextPasteID,
+		NextImageID: m.NextImageID,
+	}
+}
+
+// pushUndo records the pre-edit composer state. Consecutive plain typing within
+// UndoGroupWindow collapses into a single undo step; any other edit starts a new one.
+func (m *InputModel) pushUndo(typing bool) {
+	now := time.Now()
+	if typing && m.lastEditWasType && len(m.undo) > 0 && now.Sub(m.lastEditAt) < UndoGroupWindow {
+		m.lastEditAt = now
+		m.redo = nil
+		return
+	}
+	m.undo = append(m.undo, m.snapshot())
+	if len(m.undo) > UndoCap {
+		m.undo = m.undo[len(m.undo)-UndoCap:]
+	}
+	m.redo = nil
+	m.lastEditAt = now
+	m.lastEditWasType = typing
+}
+
+func (m *InputModel) restoreSnapshot(s editSnapshot) {
+	m.Runes = append([]rune(nil), s.Runes...)
+	m.Pos = s.Pos
+	toks := make(map[string]PlaceholderToken, len(s.Tokens))
+	for k, v := range s.Tokens {
+		toks[k] = v
+	}
+	m.Tokens = toks
+	m.NextPasteID = s.NextPasteID
+	m.NextImageID = s.NextImageID
+	m.Completions = nil
+	m.CompKind = ""
+	m.CompIdx = 0
+	m.lastEditWasType = false
+}
+
+// Undo restores the composer to its state before the last edit step.
+func (m *InputModel) Undo() bool {
+	if len(m.undo) == 0 {
+		return false
+	}
+	cur := m.snapshot()
+	prev := m.undo[len(m.undo)-1]
+	m.undo = m.undo[:len(m.undo)-1]
+	m.redo = append(m.redo, cur)
+	if len(m.redo) > UndoCap {
+		m.redo = m.redo[len(m.redo)-UndoCap:]
+	}
+	m.restoreSnapshot(prev)
+	return true
+}
+
+// Redo reapplies the most recently undone composer edit step.
+func (m *InputModel) Redo() bool {
+	if len(m.redo) == 0 {
+		return false
+	}
+	cur := m.snapshot()
+	next := m.redo[len(m.redo)-1]
+	m.redo = m.redo[:len(m.redo)-1]
+	m.undo = append(m.undo, cur)
+	if len(m.undo) > UndoCap {
+		m.undo = m.undo[len(m.undo)-UndoCap:]
+	}
+	m.restoreSnapshot(next)
+	return true
 }
 
 func (m *InputModel) IsShellInput() bool {
@@ -375,10 +478,14 @@ func (m *InputModel) IsShellInput() bool {
 func (m *InputModel) InsertText(s string, fromPaste bool) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
+	if s == "" {
+		return ""
+	}
 	if fromPaste {
 		lines := strings.Count(s, "\n") + 1
 		if lines > PasteCollapseLines || len([]rune(s)) > PasteCollapseChars {
 			tok := fmt.Sprintf("[Pasted text #%d]", m.NextPasteID)
+		m.pushUndo(false)
 			m.NextPasteID++
 			m.Tokens[tok] = PlaceholderToken{
 				Token: tok,
@@ -389,11 +496,14 @@ func (m *InputModel) InsertText(s string, fromPaste bool) string {
 			return tok
 		}
 	}
-	m.insertRunes([]rune(s))
+	ins := []rune(s)
+	m.pushUndo(len(ins) == 1 && ins[0] != '\n')
+	m.insertRunes(ins)
 	return ""
 }
 
 func (m *InputModel) AddImage(data []byte, mime, name string) string {
+	m.pushUndo(false)
 	tok := fmt.Sprintf("[Image #%d]", m.NextImageID)
 	m.NextImageID++
 	if name == "" {
@@ -533,6 +643,10 @@ func (m *InputModel) KillToStart() {
 			break
 		}
 	}
+	if start == m.Pos {
+		return
+	}
+	m.pushUndo(false)
 	m.Runes = append(m.Runes[:start], m.Runes[m.Pos:]...)
 	m.Pos = start
 }
@@ -545,6 +659,10 @@ func (m *InputModel) KillToEnd() {
 			break
 		}
 	}
+	if end == m.Pos {
+		return
+	}
+	m.pushUndo(false)
 	m.Runes = append(m.Runes[:m.Pos], m.Runes[end:]...)
 }
 
@@ -552,6 +670,7 @@ func (m *InputModel) BackspaceWord() {
 	if m.Pos <= 0 {
 		return
 	}
+	m.pushUndo(false)
 	end := m.Pos
 	m.MoveWordLeft()
 	m.Runes = append(m.Runes[:m.Pos], m.Runes[end:]...)
@@ -562,6 +681,7 @@ func (m *InputModel) Backspace() {
 	if m.Pos <= 0 {
 		return
 	}
+	m.pushUndo(false)
 	for _, b := range m.tokenBounds() {
 		if m.Pos == b[1] || (m.Pos > b[0] && m.Pos <= b[1]) {
 			tok := string(m.Runes[b[0]:b[1]])
@@ -580,6 +700,7 @@ func (m *InputModel) DeleteForward() {
 	if m.Pos >= len(m.Runes) {
 		return
 	}
+	m.pushUndo(false)
 	for _, b := range m.tokenBounds() {
 		if m.Pos == b[0] || (m.Pos >= b[0] && m.Pos < b[1]) {
 			tok := string(m.Runes[b[0]:b[1]])
@@ -718,6 +839,7 @@ func (m *InputModel) AcceptCompletion() bool {
 	if item.Insert == "" {
 		ins = []rune(item.Label + " ")
 	}
+	m.pushUndo(false)
 	next := make([]rune, 0, len(m.Runes)+len(ins))
 	next = append(next, m.Runes[:m.CompStartPos]...)
 	next = append(next, ins...)
