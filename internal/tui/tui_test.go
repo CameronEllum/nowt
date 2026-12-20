@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"nowt/internal/backend"
 	fhruntime "nowt/internal/runtime"
 	"nowt/internal/session"
 	"nowt/internal/snapshots"
@@ -679,8 +681,8 @@ func TestDelineatedUserAndReplyBars(t *testing.T) {
 	if !strings.HasPrefix(xansi.Strip(comp[1]), " ┃ ") || strings.TrimSpace(strings.TrimPrefix(xansi.Strip(comp[1]), " ┃")) != "" {
 		t.Fatalf("expected full-height blank top pad row with ┃ border, got %q", xansi.Strip(comp[1]))
 	}
-	if !strings.HasPrefix(xansi.Strip(comp[5]), " ┃ ") || strings.TrimSpace(strings.TrimPrefix(xansi.Strip(comp[5]), " ┃")) != "" {
-		t.Fatalf("expected full-height blank bottom pad row with ┃ border, got %q", xansi.Strip(comp[5]))
+	if bot := xansi.Strip(comp[5]); !strings.HasPrefix(bot, " ╹▀▀") || strings.Trim(strings.TrimPrefix(bot, " ╹"), "▀") != "" {
+		t.Fatalf("expected half-height bottom pad row with ╹ and ▀, got %q", bot)
 	}
 	if strings.TrimSpace(strings.TrimPrefix(xansi.Strip(comp[3]), " ┃")) != "" {
 		t.Fatalf("expected blank spacer row between input and attributes, got %q", xansi.Strip(comp[3]))
@@ -1344,5 +1346,377 @@ func TestUpdateAvailableBannerRendering(t *testing.T) {
 	}
 	if !strings.Contains(m.Doc.PlainText(), "Updated Nowt v0.2.2 → v0.2.3 (/usr/local/bin/nowt). Restart Nowt to run the new version.") {
 		t.Fatalf("expected restart notice in log doc, got:\n%s", m.Doc.PlainText())
+	}
+}
+
+type fakeBackend struct {
+	backend.Backend
+	name    string
+	shortID string
+	evCh    chan backend.Event
+	replied chan string
+}
+
+func (f *fakeBackend) Name() string { return f.name }
+func (f *fakeBackend) Capabilities() backend.Capabilities {
+	return backend.Capabilities{SupportsPermissions: true, SupportsModels: true}
+}
+func (f *fakeBackend) Events() <-chan backend.Event { return f.evCh }
+func (f *fakeBackend) SessionID() string            { return f.shortID }
+func (f *fakeBackend) ModelDisplay() (string, string, string, string, string) {
+	return "opencode-go", "OpenCode Go", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "high"
+}
+func (f *fakeBackend) ReplyPermission(_ context.Context, _ string, decision string) error {
+	f.replied <- decision
+	return nil
+}
+func (f *fakeBackend) Close() error { return nil }
+func (f *fakeBackend) ListModels(_ context.Context) ([]backend.ModelOption, error) {
+	return []backend.ModelOption{
+		{Backend: "opencode", ProviderID: "opencode-go", ProviderName: "OpenCode Go", ModelID: "deepseek-v4.1-flash", ModelName: "DeepSeek V4.1 Flash", Efforts: []string{"low", "high"}},
+		{Backend: "opencode", ProviderID: "opencode-go", ProviderName: "OpenCode Go", ModelID: "deepseek-v4-pro", ModelName: "DeepSeek V4 Pro", Efforts: []string{"medium", "high"}},
+	}, nil
+}
+
+func TestBackendEventsPermissionAndSlashCommand(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(ag.Root, t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	m.Width, m.Height = 120, 30
+
+	foundBackendComp := false
+	for _, c := range AllSlashCompletions("", false) {
+		if c.Label == "/backend" {
+			foundBackendComp = true
+			break
+		}
+	}
+	if !foundBackendComp {
+		t.Fatalf("expected /backend in AllSlashCompletions")
+	}
+
+	fb := &fakeBackend{
+		name:    "opencode",
+		shortID: "moor-9x",
+		evCh:    make(chan backend.Event, 8),
+		replied: make(chan string, 1),
+	}
+	m.attachBackend(fb, "http://127.0.0.1:28894")
+	defer m.detachBackend()
+
+	// Footer & composer reflect backend session ID, model, and backend badge.
+	meta := m.composerMeta(ag.CfgSnapshot())
+	if meta.Provider != "OpenCode Go" || !strings.Contains(meta.Extra, "opencode") {
+		t.Fatalf("unexpected backend composerMeta: %+v", meta)
+	}
+	if ftr := xansi.Strip(m.renderFooter()); !strings.Contains(ftr, "moor-9x") {
+		t.Fatalf("expected mapped short session ID moor-9x in footer, got %q", ftr)
+	}
+
+	// Normalized backend events stream into LogDocument and open permission modal.
+	m.Busy = true
+	m.TurnStart = time.Now()
+	m.Update(backendEventMsg{Ev: backend.Event{Kind: backend.EventTextDelta, Text: "Hello via backend"}})
+	m.Update(backendEventMsg{Ev: backend.Event{Kind: backend.EventToolStart, ToolName: "bash", Args: map[string]any{"command": "echo hi"}}})
+	m.Update(backendEventMsg{Ev: backend.Event{Kind: backend.EventToolEnd, ToolName: "bash", Args: map[string]any{"command": "echo hi"}, Result: "hi", ExitCode: 0, OK: true}})
+	m.Update(backendEventMsg{Ev: backend.Event{Kind: backend.EventUsage, InputTokens: 500, OutputTokens: 50, ContextWindow: 100000, CostUSD: 0.005}})
+	m.Update(backendEventMsg{Ev: backend.Event{Kind: backend.EventTurnDone, Status: "replied", Duration: time.Second}})
+	if m.Busy || !strings.Contains(m.Doc.PlainText(), "Hello via backend") || !strings.Contains(m.Doc.PlainText(), "echo hi") {
+		t.Fatalf("expected streamed reply and tool recorded in LogDocument, busy=%v doc=%q", m.Busy, m.Doc.PlainText())
+	}
+
+	m.Update(backendEventMsg{Ev: backend.Event{
+		Kind: backend.EventPermissionAsked,
+		Permission: &backend.PermissionRequest{
+			ID:      "perm_42",
+			Action:  "bash",
+			Message: "Run command?",
+		},
+	}})
+	if m.Modal == nil || m.Modal.Kind != ModalSelect {
+		t.Fatalf("expected permission select modal, got %+v", m.Modal)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	select {
+	case dec := <-fb.replied:
+		if dec != "once" {
+			t.Fatalf("expected decision 'once', got %q", dec)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for ReplyPermission call")
+	}
+
+	// Switching back to native via /backend persists "native" in settings.
+	_ = session.SaveSetting("backend", "opencode")
+	m.handleBackendCommand("native")
+	if m.Backend != nil {
+		t.Fatalf("expected /backend native to detach backend")
+	}
+	if got, _ := session.LoadSettings()["backend"].(string); got != "native" {
+		t.Fatalf("expected saved backend setting 'native', got %q", got)
+	}
+}
+
+func TestCtrlMAndCtrlEShortcuts(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["model"] = "gpt-5.4"
+	ag.Cfg["provider"] = fhruntime.ProviderResponses
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+
+	// Ctrl+E opens the effort modal without moving the cursor to end of line.
+	m.Input.SetValue("hello world")
+	m.Input.Home()
+	m.Update(tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl})
+	if m.Modal == nil || m.Modal.ID != "effort" {
+		t.Fatalf("expected Ctrl+E to open effort modal, got %+v", m.Modal)
+	}
+	if m.Input.Pos != 0 {
+		t.Fatalf("expected Ctrl+E not to move cursor to end, got pos=%d", m.Input.Pos)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.Modal != nil {
+		t.Fatalf("expected Esc to close effort modal, got %+v", m.Modal)
+	}
+
+	// End still moves the cursor to end of line.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	if m.Input.Pos != len([]rune("hello world")) {
+		t.Fatalf("expected End to move cursor to end (%d), got %d", len([]rune("hello world")), m.Input.Pos)
+	}
+
+	// Ctrl+M opens the model modal, and confirming a model with multiple efforts chains into the effort modal.
+	m.Update(tea.KeyPressMsg{Code: 'm', Mod: tea.ModCtrl})
+	if m.Modal == nil || m.Modal.ID != "model" {
+		t.Fatalf("expected Ctrl+M to open model modal, got %+v", m.Modal)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.Modal == nil || m.Modal.ID != "effort" {
+		t.Fatalf("expected confirming model from Ctrl+M to chain into effort modal, got %+v", m.Modal)
+	}
+}
+
+func TestModalOverlayDimsBackgroundAndBackendFavorites(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 100, 24
+
+	// Add recognizable text to the transcript background.
+	m.Doc.AppendNotice("VISIBLE_BACKGROUND_LINE", true)
+
+	fb := &fakeBackend{
+		name:    "opencode",
+		shortID: "moor-9x",
+		evCh:    make(chan backend.Event, 8),
+		replied: make(chan string, 1),
+	}
+	m.attachBackend(fb, "http://127.0.0.1:28894")
+	defer m.detachBackend()
+
+	// Open OpenCode model modal and verify background is still present (dimmed) around the dialog.
+	m.openModelModal()
+	if m.Modal == nil || m.Modal.ID != "model" {
+		t.Fatalf("expected backend model modal, got %+v", m.Modal)
+	}
+	viewPlain := xansi.Strip(m.View().Content)
+	if !strings.Contains(viewPlain, "n o w t") || !strings.Contains(viewPlain, "moor-9x") || !strings.Contains(viewPlain, "· VISI") {
+		t.Fatalf("expected modal overlay to preserve dimmed background around dialog, got:\n%s", viewPlain)
+	}
+	if !strings.Contains(viewPlain, "Select model (opencode)") {
+		t.Fatalf("expected modal content in overlay view, got:\n%s", viewPlain)
+	}
+
+	// Star the currently selected model with Ctrl+S and verify ★ Favorites appears at the top.
+	m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	if m.Modal == nil || len(m.Modal.Options) < 2 {
+		t.Fatalf("expected reopened model modal after Ctrl+S, got %+v", m.Modal)
+	}
+	if !m.Modal.Options[0].Header || m.Modal.Options[0].Label != "★ Favorites" {
+		t.Fatalf("expected ★ Favorites header at top, got %+v", m.Modal.Options[0])
+	}
+	if !strings.HasPrefix(m.Modal.Options[1].Label, "★ ") {
+		t.Fatalf("expected starred model label prefix '★ ', got %q", m.Modal.Options[1].Label)
+	}
+}
+
+func TestCtrlOCommandDisplayPersistence(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+
+	if m.Doc.CommandLevel != CommandsSummary {
+		t.Fatalf("expected default CommandLevel=CommandsSummary, got %d", m.Doc.CommandLevel)
+	}
+
+	// Cycle summary -> expanded and verify persisted setting.
+	m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	if m.Doc.CommandLevel != CommandsExpanded || !m.Doc.ExpandAll {
+		t.Fatalf("expected CommandsExpanded after first Ctrl+O, got level=%d expand=%v", m.Doc.CommandLevel, m.Doc.ExpandAll)
+	}
+	if got, _ := session.LoadSettings()["command_display"].(string); got != "expanded" {
+		t.Fatalf("expected saved command_display='expanded', got %q", got)
+	}
+
+	// Cycle expanded -> hidden and verify persisted setting.
+	m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	if m.Doc.CommandLevel != CommandsHidden {
+		t.Fatalf("expected CommandsHidden after second Ctrl+O, got %d", m.Doc.CommandLevel)
+	}
+	if got, _ := session.LoadSettings()["command_display"].(string); got != "hidden" {
+		t.Fatalf("expected saved command_display='hidden', got %q", got)
+	}
+
+	// NewModel loads command_display from global settings even when resuming an older session config.
+	ag2 := fhruntime.NewAgent(t.TempDir())
+	m2 := NewModel(t.TempDir(), t.TempDir(), ag2)
+	t.Cleanup(m2.WaitSnapshots)
+	defer m2.releaseTUILock()
+	if m2.Doc.CommandLevel != CommandsHidden {
+		t.Fatalf("expected NewModel to restore CommandsHidden from settings, got %d", m2.Doc.CommandLevel)
+	}
+}
+
+func TestSlashCommandHelpStaysAfterSpace(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+
+	for _, r := range "/backend " {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if m.Input.CompKind != "slash-hint" || len(m.Input.Completions) != 1 || m.Input.Completions[0].Label != "/backend" {
+		t.Fatalf("expected /backend help hint after trailing space, got kind=%q comps=%+v", m.Input.CompKind, m.Input.Completions)
+	}
+	if !strings.Contains(m.Input.Completions[0].Description, "native") {
+		t.Fatalf("expected /backend description in hint, got %+v", m.Input.Completions[0])
+	}
+
+	// Tab-autocompleting "/back" into "/backend " also keeps the help hint visible.
+	m.Input.Clear()
+	for _, r := range "/back" {
+		m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if m.Input.Value() != "/backend " {
+		t.Fatalf("expected Tab to autocomplete to '/backend ', got %q", m.Input.Value())
+	}
+	if m.Input.CompKind != "slash-hint" || len(m.Input.Completions) != 1 || m.Input.Completions[0].Label != "/backend" {
+		t.Fatalf("expected /backend help hint after Tab autocomplete, got kind=%q comps=%+v", m.Input.CompKind, m.Input.Completions)
+	}
+}
+
+func TestClickFooterDirectoryOpensExplorer(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	cwd := t.TempDir()
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), cwd, ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 120, 30
+
+	var opened string
+	m.openDirFunc = func(dir string) error {
+		opened = dir
+		return nil
+	}
+
+	// Render once so footerCWDStart/footerCWDEnd are populated.
+	_ = m.renderFooter()
+	if m.footerCWDEnd <= m.footerCWDStart {
+		t.Fatalf("expected non-empty footer CWD click bounds, got [%d, %d)", m.footerCWDStart, m.footerCWDEnd)
+	}
+
+	// Clicking outside the CWD text does not trigger open.
+	m.Update(tea.MouseClickMsg{X: m.Width - 2, Y: m.Height - 1, Button: tea.MouseLeft})
+	if opened != "" {
+		t.Fatalf("expected click outside CWD not to open folder, got %q", opened)
+	}
+
+	// Clicking on the CWD text triggers openDirFunc with m.CWD.
+	m.Update(tea.MouseClickMsg{X: m.footerCWDStart + 1, Y: m.Height - 1, Button: tea.MouseLeft})
+	if opened != cwd {
+		t.Fatalf("expected click on footer CWD to open %q, got %q", cwd, opened)
+	}
+}
+
+func TestClickComposerMetaActions(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["model"] = "gpt-5.4"
+	ag.Cfg["provider"] = fhruntime.ProviderResponses
+	ag.Cfg["reasoning_effort"] = "high"
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 120, 30
+	m.Doc.CommandLevel = CommandsHidden
+
+	bannerLines, compLines, activityLines, _, vpH := m.layoutChrome()
+	metaY := len(bannerLines) + vpH + len(activityLines) + m.Input.LastMetaRowOffset
+	if m.Input.LastMetaRowOffset < 0 || len(compLines) == 0 {
+		t.Fatalf("expected composer meta row offset, got %d", m.Input.LastMetaRowOffset)
+	}
+
+	spanX := func(action string) int {
+		for _, s := range m.Input.LastMetaSpans {
+			if s.Action == action {
+				return s.Start
+			}
+		}
+		t.Fatalf("missing meta span %q in %+v", action, m.Input.LastMetaSpans)
+		return -1
+	}
+
+	// Click model name -> opens model modal.
+	m.Update(tea.MouseClickMsg{X: spanX("model"), Y: metaY, Button: tea.MouseLeft})
+	if m.Modal == nil || m.Modal.ID != "model" {
+		t.Fatalf("expected clicking model to open model modal, got %+v", m.Modal)
+	}
+	m.Modal = nil
+
+	// Click effort -> opens effort modal.
+	m.Update(tea.MouseClickMsg{X: spanX("effort"), Y: metaY, Button: tea.MouseLeft})
+	if m.Modal == nil || m.Modal.ID != "effort" {
+		t.Fatalf("expected clicking effort to open effort modal, got %+v", m.Modal)
+	}
+	m.Modal = nil
+
+	// Click "cmds hidden" -> cycles command verbosity (hidden -> summary).
+	m.Update(tea.MouseClickMsg{X: spanX("cmds"), Y: metaY, Button: tea.MouseLeft})
+	if m.Doc.CommandLevel != CommandsSummary {
+		t.Fatalf("expected clicking cmds hidden to cycle to CommandsSummary, got %d", m.Doc.CommandLevel)
+	}
+
+	// Click "queue" -> toggles busy mode to steer.
+	if m.BusyMode != "queue" {
+		t.Fatalf("expected initial BusyMode=queue, got %q", m.BusyMode)
+	}
+	m.Update(tea.MouseClickMsg{X: spanX("busy"), Y: metaY, Button: tea.MouseLeft})
+	if m.BusyMode != "steer" {
+		t.Fatalf("expected clicking queue to toggle BusyMode=steer, got %q", m.BusyMode)
+	}
+
+	// Click session ID in footer -> opens resume/session selector modal.
+	_, err := session.Create(session.CreateOptions{CWD: m.CWD, Interactive: true})
+	if err != nil {
+		t.Fatalf("session.Create failed: %v", err)
+	}
+	_ = m.renderFooter()
+	if m.footerSessEnd <= m.footerSessStart {
+		t.Fatalf("expected non-empty footer session ID click bounds, got [%d, %d)", m.footerSessStart, m.footerSessEnd)
+	}
+	m.Update(tea.MouseClickMsg{X: m.footerSessStart + 1, Y: m.Height - 1, Button: tea.MouseLeft})
+	if m.Modal == nil || m.Modal.ID != "resume" {
+		t.Fatalf("expected clicking session ID to open resume modal, got %+v", m.Modal)
 	}
 }

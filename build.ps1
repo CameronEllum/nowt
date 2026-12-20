@@ -13,15 +13,16 @@ $ver = "dev"
 if ($tag) {
     $ver = $tag.TrimStart("v", "V")
 }
-$ldflags = "-s -w -X nowt/internal/runtime.Version=$ver"
+$winLdflags = "-X nowt/internal/runtime.Version=$ver"
+$linuxLdflags = "-s -w -X nowt/internal/runtime.Version=$ver"
 
 $env:CGO_ENABLED = "0"
-go build -ldflags $ldflags -o nowt.exe ./cmd/nowt
+go build -ldflags $winLdflags -o nowt.exe ./cmd/nowt
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $env:GOOS = "linux"
 $env:GOARCH = "amd64"
-go build -ldflags $ldflags -o nowt-linux-amd64 ./cmd/nowt
+go build -ldflags $linuxLdflags -o nowt-linux-amd64 ./cmd/nowt
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "Built nowt.exe and nowt-linux-amd64 ($ver)"

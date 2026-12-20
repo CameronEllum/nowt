@@ -226,6 +226,63 @@ func (m *ModalState) AppendWaitOutput(text string) {
 }
 
 func (m *ModalState) Render(width, height int, p Palette) string {
+	cardRows, _ := m.renderCard(width, height, p)
+	box := strings.Join(cardRows, "\n")
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+}
+
+// RenderOver composites the modal centered over bgLines while dimming the surrounding background.
+func (m *ModalState) RenderOver(bgLines []string, width, height int, p Palette) string {
+	if width <= 0 || height <= 0 {
+		return m.Render(width, height, p)
+	}
+	cardRows, boxW := m.renderCard(width, height, p)
+	boxH := len(cardRows)
+	startY := (height - boxH) / 2
+	if startY < 0 {
+		startY = 0
+	}
+	startX := (width - boxW) / 2
+	if startX < 0 {
+		startX = 0
+	}
+	endX := startX + boxW
+	if endX > width {
+		endX = width
+	}
+
+	dimStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Dim)).Faint(true)
+	padPlain := func(s string, w int) string {
+		sw := xansi.StringWidth(s)
+		if sw > w {
+			return xansi.Truncate(s, w, "")
+		}
+		if sw < w {
+			return s + strings.Repeat(" ", w-sw)
+		}
+		return s
+	}
+
+	out := make([]string, height)
+	for y := 0; y < height; y++ {
+		plain := ""
+		if y < len(bgLines) && !IsGraphicsLine(bgLines[y]) {
+			plain = xansi.Strip(bgLines[y])
+		}
+		plain = padPlain(plain, width)
+		if y < startY || y >= startY+boxH {
+			out[y] = dimStyle.Render(plain)
+			continue
+		}
+		cardRow := cardRows[y-startY]
+		left := padPlain(xansi.Cut(plain, 0, startX), startX)
+		right := padPlain(xansi.Cut(plain, endX, width), width-endX)
+		out[y] = dimStyle.Render(left) + cardRow + dimStyle.Render(right)
+	}
+	return strings.Join(out, "\n")
+}
+
+func (m *ModalState) renderCard(width, height int, p Palette) ([]string, int) {
 	boxW := width - 6
 	if boxW > 84 {
 		boxW = 84
@@ -497,7 +554,9 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 			{"Ctrl-F", "Search transcript (Enter next, Esc close)"},
 			{"Ctrl-R", "Reverse search input history"},
 			{"Alt+↑ / Alt+↓", "Jump between user messages"},
-			{"Alt+P", "Switch model / effort"},
+			{"Ctrl-M", "Switch model & effort"},
+			{"Ctrl-E", "Switch reasoning effort"},
+			{"Alt+P", "Switch model"},
 			{"Esc Esc", "Rewind files or conversation to checkpoint"},
 			{"Ctrl-C (twice)", "Cancel turn or exit"},
 			{"?", "Toggle this shortcut sheet"},
@@ -529,8 +588,7 @@ func (m *ModalState) Render(width, height int, p Palette) string {
 		cardRows = append(cardRows, midBar+mText.Render("  ")+ln+mText.Render(strings.Repeat(" ", fill)))
 	}
 	cardRows = append(cardRows, botRow)
-	box := strings.Join(cardRows, "\n")
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+	return cardRows, boxW
 }
 
 func (m *ModalState) selectionCounts() (cur, total int) {

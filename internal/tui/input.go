@@ -293,6 +293,12 @@ func (h *ProjectHistory) ResetCursor() {
 // InputModel is the TUI prompt composer supporting atomic paste/image tokens,
 // !/!! shell-escape styling, @ fuzzy file completion, / completion, Vi/Emacs modes,
 // and Ctrl-R history search.
+type MetaSpan struct {
+	Action string
+	Start  int
+	End    int
+}
+
 type InputModel struct {
 	Runes       []rune
 	Pos         int
@@ -309,6 +315,8 @@ type InputModel struct {
 	Completions  []CompletionItem
 	CompIdx      int
 	CompKind     string // "" | "slash" | "file"
+	LastMetaRowOffset int
+	LastMetaSpans     []MetaSpan
 	CompStartPos int    // rune index where @ or / token begins
 
 	HistSearchActive bool
@@ -610,37 +618,45 @@ func (m *InputModel) Expand() (string, []PlaceholderToken) {
 	return strings.TrimSpace(out), imgs
 }
 
-// NeedsSlashCompletions reports whether the cursor is in a leading /command token.
+// NeedsSlashCompletions reports whether the cursor is in a leading /command line (for completion or argument help).
 func (m *InputModel) NeedsSlashCompletions() bool {
 	if m.HistSearchActive || m.Pos <= 0 || m.Runes[0] != '/' {
 		return false
 	}
 	for i := 1; i < m.Pos; i++ {
-		switch m.Runes[i] {
-		case ' ', '\t', '\n':
+		if m.Runes[i] == '\n' {
 			return false
 		}
 	}
 	return true
 }
 
-// RefreshCompletions updates @-file or /-command completion popup for the current cursor.
+// RefreshCompletions updates @-file, /-command completion, or /-command argument help for the current cursor.
 func (m *InputModel) RefreshCompletions(files *FileIndex, slash []CompletionItem) {
 	if m.HistSearchActive {
 		m.Completions = nil
 		m.CompKind = ""
 		return
 	}
-	// Check leading slash command (no newline/space yet).
+	// Check leading slash command (no newline before Pos).
 	if m.NeedsSlashCompletions() {
-		q := strings.ToLower(string(m.Runes[1:m.Pos]))
-		m.Completions = matchSlashCompletions(slash, q)
-		m.CompKind = "slash"
-		m.CompStartPos = 0
-		if m.CompIdx >= len(m.Completions) {
-			m.CompIdx = 0
+		spaceIdx := -1
+		for i := 1; i < m.Pos; i++ {
+			if m.Runes[i] == ' ' || m.Runes[i] == '\t' {
+				spaceIdx = i
+				break
+			}
 		}
-		return
+		if spaceIdx < 0 {
+			q := strings.ToLower(string(m.Runes[1:m.Pos]))
+			m.Completions = matchSlashCompletions(slash, q)
+			m.CompKind = "slash"
+			m.CompStartPos = 0
+			if m.CompIdx >= len(m.Completions) {
+				m.CompIdx = 0
+			}
+			return
+		}
 	}
 	// Check @mention token ending at Pos.
 	atIdx := -1
@@ -665,6 +681,28 @@ func (m *InputModel) RefreshCompletions(files *FileIndex, slash []CompletionItem
 			m.CompIdx = 0
 		}
 		return
+	}
+	// Keep the active slash command's help text visible while typing arguments after "/cmd ".
+	if m.NeedsSlashCompletions() && len(slash) > 0 {
+		spaceIdx := -1
+		for i := 1; i < m.Pos; i++ {
+			if m.Runes[i] == ' ' || m.Runes[i] == '\t' {
+				spaceIdx = i
+				break
+			}
+		}
+		if spaceIdx > 1 {
+			cmd := strings.ToLower(string(m.Runes[1:spaceIdx]))
+			for _, c := range slash {
+				if strings.TrimPrefix(strings.ToLower(c.Label), "/") == cmd {
+					m.Completions = []CompletionItem{c}
+					m.CompKind = "slash-hint"
+					m.CompStartPos = 0
+					m.CompIdx = 0
+					return
+				}
+			}
+		}
 	}
 	m.Completions = nil
 	m.CompKind = ""
@@ -781,7 +819,8 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 	ruleRow := leftMargin + StyleFG(p.Rule).Render(strings.Repeat("─", cardW))
 	topRow := leftMargin + lhsBar + bandStyle.Render(strings.Repeat(" ", innerTotal))
 	spacerRow := leftMargin + lhsBar + bandStyle.Render(strings.Repeat(" ", innerTotal))
-	botRow := leftMargin + lhsBar + bandStyle.Render(strings.Repeat(" ", innerTotal))
+	botBar := lipgloss.NewStyle().Foreground(lipgloss.Color(barCol)).Render("╹")
+	botRow := leftMargin + botBar + lipgloss.NewStyle().Foreground(bandBG).Render(strings.Repeat("▀", innerTotal))
 
 	renderCardRow := func(prefixStyled string, prefixW int, contentStyled string) string {
 		used := 2 + prefixW + xansi.StringWidth(contentStyled)
@@ -872,7 +911,9 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 			}
 			lbl := StyleFG(p.Text).Render(padded)
 			if i == m.CompIdx {
-				mark = StyleFGBold(p.Accent).Render("▸ ")
+				if m.CompKind != "slash-hint" {
+					mark = StyleFGBold(p.Accent).Render("▸ ")
+				}
 				lbl = StyleFGBold(p.Accent).Render(padded)
 			}
 			desc := ""
@@ -889,15 +930,39 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 
 	out = append(out, ruleRow, topRow)
 	out = append(out, body...)
+	m.LastMetaRowOffset = -1
+	m.LastMetaSpans = nil
 	if !meta.Empty() {
 		out = append(out, spacerRow)
-		out = append(out, renderCardRow("", 0, renderComposerMeta(meta, p, bandBG, isShell, maxInt(8, contentW))))
+		prefixW := len(leftMargin) + 1 + 2 // leftMargin + "┃" + "  "
+		metaStr, spans := renderComposerMetaWithSpans(meta, p, bandBG, isShell, maxInt(8, contentW))
+		for i := range spans {
+			spans[i].Start += prefixW
+			spans[i].End += prefixW
+		}
+		m.LastMetaRowOffset = len(out)
+		m.LastMetaSpans = spans
+		out = append(out, renderCardRow("", 0, metaStr))
 	}
 	out = append(out, botRow)
 	return out
 }
 
+func (m *InputModel) MetaActionAt(x int) string {
+	for _, s := range m.LastMetaSpans {
+		if x >= s.Start && x < s.End {
+			return s.Action
+		}
+	}
+	return ""
+}
+
 func renderComposerMeta(meta ComposerMeta, p Palette, bandBG lipgloss.Color, isShell bool, maxW int) string {
+	s, _ := renderComposerMetaWithSpans(meta, p, bandBG, isShell, maxW)
+	return s
+}
+
+func renderComposerMetaWithSpans(meta ComposerMeta, p Palette, bandBG lipgloss.Color, isShell bool, maxW int) (string, []MetaSpan) {
 	dimSt := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Dim))
 	modelSt := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Text))
 	modeCol := p.Code
@@ -914,20 +979,23 @@ func renderComposerMeta(meta ComposerMeta, p Palette, bandBG lipgloss.Color, isS
 
 	var plain strings.Builder
 	var styled strings.Builder
-	appendSeg := func(txt string, st lipgloss.Style) {
+	var spans []MetaSpan
+	appendSeg := func(txt string, st lipgloss.Style) (int, int) {
 		if txt == "" {
-			return
+			curW := xansi.StringWidth(plain.String())
+			return curW, curW
 		}
 		curW := xansi.StringWidth(plain.String())
 		rem := maxW - curW
 		if rem <= 0 {
-			return
+			return curW, curW
 		}
 		if xansi.StringWidth(txt) > rem {
 			txt = truncateLabel(txt, rem)
 		}
 		plain.WriteString(txt)
 		styled.WriteString(st.Render(txt))
+		return curW, curW + xansi.StringWidth(txt)
 	}
 
 	wrote := false
@@ -939,14 +1007,19 @@ func renderComposerMeta(meta ComposerMeta, p Palette, bandBG lipgloss.Color, isS
 		if wrote {
 			appendSeg(" · ", dimSt)
 		}
+		mStart := xansi.StringWidth(plain.String())
+		mEnd := mStart
 		if meta.Model != "" {
-			appendSeg(meta.Model, modelSt)
+			_, mEnd = appendSeg(meta.Model, modelSt)
 		}
 		if meta.Provider != "" {
 			if meta.Model != "" {
 				appendSeg(" ", dimSt)
 			}
-			appendSeg(meta.Provider, dimSt)
+			_, mEnd = appendSeg(meta.Provider, dimSt)
+		}
+		if mEnd > mStart {
+			spans = append(spans, MetaSpan{Action: "model", Start: mStart, End: mEnd})
 		}
 		wrote = true
 	}
@@ -954,16 +1027,31 @@ func renderComposerMeta(meta ComposerMeta, p Palette, bandBG lipgloss.Color, isS
 		if wrote {
 			appendSeg(" · ", dimSt)
 		}
-		appendSeg(meta.Effort, effortSt)
+		eStart, eEnd := appendSeg(meta.Effort, effortSt)
+		if eEnd > eStart {
+			spans = append(spans, MetaSpan{Action: "effort", Start: eStart, End: eEnd})
+		}
 		wrote = true
 	}
 	if meta.Extra != "" {
 		if wrote {
 			appendSeg(" · ", dimSt)
 		}
-		appendSeg(meta.Extra, dimSt)
+		extraStartByte := len(plain.String())
+		xStart, _ := appendSeg(meta.Extra, dimSt)
+		tail := plain.String()[extraStartByte:]
+		addTailSpan := func(needle, action string) {
+			if idx := strings.Index(tail, needle); idx >= 0 {
+				base := xStart + xansi.StringWidth(tail[:idx])
+				end := base + xansi.StringWidth(needle)
+				spans = append(spans, MetaSpan{Action: action, Start: base, End: end})
+			}
+		}
+		addTailSpan("cmds hidden", "cmds")
+		addTailSpan("queue", "busy")
+		addTailSpan("steer", "busy")
 	}
-	return styled.String()
+	return styled.String(), spans
 }
 
 func wrapComposerLine(runes []rune, lineStartPos, cursorPos, contentW int, focused bool, textStyle, tokStyle lipgloss.Style, tokens map[string]PlaceholderToken, cursorStyle lipgloss.Style) []string {

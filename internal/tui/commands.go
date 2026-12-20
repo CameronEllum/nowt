@@ -64,6 +64,7 @@ var BuiltinSlashCommands = []SlashCommandSpec{
 	{Name: "queue", Description: "Switch busy mode to queue after turn (or clear / <msg>)", BusyOK: true},
 	{Name: "plan", Description: "Enter/configure read-only Plan Mode (/plan open | path [file])", BusyOK: true},
 	{Name: "build", Description: "Switch from Plan Mode back to Build Mode", BusyOK: true},
+	{Name: "backend", Description: "Switch agent backend (/backend [status | native | opencode [url]])", BusyOK: true},
 	{Name: "update", Description: "Check for and install the latest Nowt release (/update check | force)", BusyOK: true},
 	{Name: "help", Description: "Show keyboard shortcuts & slash commands", BusyOK: true},
 	{Name: "quit", Description: "Exit Nowt", BusyOK: true},
@@ -178,6 +179,9 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 	case "help":
 		m.Modal = NewHelpModal()
 		return nil
+
+	case "backend":
+		return m.handleBackendCommand(args)
 
 	case "update":
 		sub := strings.ToLower(strings.TrimSpace(args))
@@ -491,6 +495,13 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		return nil
 
 	case "diff":
+		if m.Backend != nil {
+			if raw, err := m.Backend.Diff(context.Background()); err == nil && strings.TrimSpace(raw) != "" && strings.TrimSpace(raw) != "[]" {
+				m.Doc.AppendDiff("OpenCode session diff", raw)
+				m.followBottom()
+				return nil
+			}
+		}
 		cmd := exec.Command("git", "diff", "HEAD")
 		cmd.Dir = m.CWD
 		out, err := cmd.CombinedOutput()
@@ -545,6 +556,17 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		return nil
 
 	case "rename":
+		if m.Backend != nil {
+			if strings.TrimSpace(args) != "" {
+				return m.applyBackendRename(strings.TrimSpace(args))
+			}
+			m.Modal = NewAskModal("rename", "Rename session", "Enter new title", m.SessionTitle, false, func(act ModalAction) {
+				if act.Confirmed {
+					m.applyBackendRename(strings.TrimSpace(act.Text))
+				}
+			})
+			return nil
+		}
 		if strings.TrimSpace(args) != "" {
 			return m.applyRename(strings.TrimSpace(args))
 		}
@@ -688,8 +710,21 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		return m.openModelModal()
 
 	case "effort":
-		offered := session.ModelEfforts(m.Agent.Cfg)
+		if m.Backend != nil {
+			pID, _, mID, _, _ := m.Backend.ModelDisplay()
+			val := strings.ToLower(strings.TrimSpace(args))
+			if val != "" && pID != "" && mID != "" {
+				if err := m.Backend.SetModel(context.Background(), pID, mID, val); err != nil {
+					m.Doc.AppendNotice("Effort change failed: "+err.Error(), false)
+				} else {
+					m.Doc.AppendNotice("Reasoning effort set to "+val+".", true)
+				}
+				m.followBottom()
+				return nil
+			}
+		}
 		if strings.TrimSpace(args) != "" {
+			offered := session.ModelEfforts(m.Agent.Cfg)
 			val := strings.ToLower(strings.TrimSpace(args))
 			fit := session.FitEffort(val, offered)
 			m.Agent.Cfg["reasoning_effort"] = fit
@@ -698,25 +733,7 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 			m.followBottom()
 			return nil
 		}
-		var opts []SelectOption
-		cur := fhruntime.CfgString(m.Agent.Cfg, "reasoning_effort", "medium")
-		for _, e := range offered {
-			tag := ""
-			if e == cur {
-				tag = "active"
-			}
-			opts = append(opts, SelectOption{ID: e, Label: e, Tag: tag})
-		}
-		m.Modal = NewSelectModal("effort", "Reasoning effort", "Model: "+fhruntime.CfgString(m.Agent.Cfg, "model", ""), opts, false, func(act ModalAction) {
-			if act.Confirmed && act.Option != nil {
-				fit := session.FitEffort(act.Option.ID, offered)
-				m.Agent.Cfg["reasoning_effort"] = fit
-				session.SaveSessionSetting(m.Agent.Cfg, "reasoning_effort", fit)
-				m.Doc.AppendNotice("Reasoning effort set to "+fit+".", true)
-				m.followBottom()
-			}
-		})
-		return nil
+		return m.openEffortModal()
 
 	case "login":
 		return m.openLoginModal()
@@ -1121,7 +1138,45 @@ func inferProviderMeta(proto, apiBase, envVar string) (string, string) {
 	}
 }
 
+func (m *Model) openEffortModal() tea.Cmd {
+	if m.Backend != nil {
+		return m.openBackendEffortModal()
+	}
+	offered := session.ModelEfforts(m.Agent.Cfg)
+	if len(offered) == 0 {
+		m.Doc.AppendNotice("Current model has no configurable effort levels.", true)
+		m.followBottom()
+		return nil
+	}
+	var opts []SelectOption
+	cur := fhruntime.CfgString(m.Agent.Cfg, "reasoning_effort", "medium")
+	for _, e := range offered {
+		tag := ""
+		if e == cur {
+			tag = "active"
+		}
+		opts = append(opts, SelectOption{ID: e, Label: e, Tag: tag})
+	}
+	m.Modal = NewSelectModal("effort", "Reasoning effort", "Model: "+fhruntime.CfgString(m.Agent.Cfg, "model", ""), opts, false, func(act ModalAction) {
+		if act.Confirmed && act.Option != nil {
+			fit := session.FitEffort(act.Option.ID, offered)
+			m.Agent.Cfg["reasoning_effort"] = fit
+			session.SaveSessionSetting(m.Agent.Cfg, "reasoning_effort", fit)
+			m.Doc.AppendNotice("Reasoning effort set to "+fit+".", true)
+			m.followBottom()
+		}
+	})
+	return nil
+}
+
 func (m *Model) openModelModal() tea.Cmd {
+	return m.openModelModalWithEffort(false)
+}
+
+func (m *Model) openModelModalWithEffort(chainEffort bool) tea.Cmd {
+	if m.Backend != nil {
+		return m.openBackendModelModal(chainEffort)
+	}
 	cur := fhruntime.CfgString(m.Agent.Cfg, "model", "")
 	settings := session.LoadSettings()
 	store := auth.NewStore("")
@@ -1248,9 +1303,13 @@ func (m *Model) openModelModal() tea.Cmd {
 				items = append(items, makeOpt(pc, *ent, true))
 			} else if mid != "" {
 				disp := models.FriendlyModelName(mid)
+				label := disp
+				if favSet[ref] || favSet[mid] {
+					label = "★ " + label
+				}
 				items = append(items, SelectOption{
 					ID:           ref,
-					Label:        disp,
+					Label:        label,
 					Right:        pid,
 					FooterDetail: mid,
 					Value:        modelChoice{ProviderID: pid, ModelID: mid, ModelName: disp},
@@ -1262,8 +1321,8 @@ func (m *Model) openModelModal() tea.Cmd {
 			opts = append(opts, items...)
 		}
 	}
+	addRefSection("★ Favorites", stringSliceSetting(settings, "favorite_models"))
 	addRefSection("Recent", stringSliceSetting(settings, "recent_models"))
-	addRefSection("Favorites", stringSliceSetting(settings, "favorite_models"))
 
 	// 2. Partition providers into connected vs other, sorted alphabetically by display Name.
 	var connList, otherList []*models.ProviderCatalog
@@ -1325,7 +1384,7 @@ func (m *Model) openModelModal() tea.Cmd {
 			return
 		case "ctrl+a":
 			m.ShowAllModels = !m.ShowAllModels
-			m.openModelModal()
+			m.openModelModalWithEffort(chainEffort)
 			return
 		case "ctrl+s":
 			if act.Option != nil {
@@ -1336,7 +1395,7 @@ func (m *Model) openModelModal() tea.Cmd {
 					} else {
 						m.Doc.AppendNotice("Unstarred "+ch.ModelID+".", true)
 					}
-					m.openModelModal()
+					m.openModelModalWithEffort(chainEffort)
 				}
 			}
 			return
@@ -1350,6 +1409,9 @@ func (m *Model) openModelModal() tea.Cmd {
 				m.switchProviderModel(modelChoice{ModelID: act.Option.ID})
 			}
 		}
+		if chainEffort && len(session.ModelEfforts(m.Agent.Cfg)) > 1 {
+			m.openEffortModal()
+		}
 	})
 	modal.Compact = false
 	modal.ShowDetailStrip = true
@@ -1360,7 +1422,7 @@ func (m *Model) openModelModal() tea.Cmd {
 	}
 	modal.ExtraKeys = map[string]string{
 		"ctrl+a": allLabel,
-		"ctrl+s": "star",
+		"ctrl+s": "★ favorite",
 		"ctrl+r": "refresh",
 	}
 	modal.ExtraOrder = []string{"ctrl+a", "ctrl+s", "ctrl+r"}
@@ -1640,6 +1702,9 @@ func (m *Model) switchSession(sessDir string) tea.Cmd {
 }
 
 func (m *Model) openResumeModal() tea.Cmd {
+	if m.Backend != nil {
+		return m.openBackendResumeModal()
+	}
 	all := session.AllSessions()
 	var opts []SelectOption
 	curID := filepath.Base(m.SessDir)

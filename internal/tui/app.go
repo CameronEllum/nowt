@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"nowt/internal/attachments"
+	"nowt/internal/backend"
 	"nowt/internal/cli"
 	"nowt/internal/export"
 	"nowt/internal/models"
@@ -107,6 +108,18 @@ type updateAvailableMsg struct {
 	Info *fhruntime.UpdateInfo
 }
 
+type backendEventMsg struct {
+	Ev backend.Event
+}
+
+type backendUsage struct {
+	InputTokens   int
+	OutputTokens  int
+	CachedTokens  int
+	ContextWindow int
+	CostUSD       float64
+}
+
 type selfUpdateDoneMsg struct {
 	Res       *fhruntime.UpdateResult
 	CheckOnly bool
@@ -154,6 +167,11 @@ type Model struct {
 	MaxLineWidth  int
 	ShowAllModels bool
 	UpdateInfo    *fhruntime.UpdateInfo
+	Backend       backend.Backend
+	BackendName   string
+	BackendURL    string
+	BackendUsage  backendUsage
+	backendStop   context.CancelFunc
 
 	SearchMode   bool
 	SearchQuery  string
@@ -183,6 +201,11 @@ type Model struct {
 	cachedNiceModel   string
 	cachedProvName    string
 	gitBranch         string
+	footerCWDStart    int
+	footerCWDEnd      int
+	footerSessStart   int
+	footerSessEnd     int
+	openDirFunc       func(dir string) error
 	soundPlayer       func(ok bool, volume int, style string)
 	lastTermState     xansi.ProgramState
 	tuiLock           *platform.FileLock
@@ -191,16 +214,34 @@ type Model struct {
 
 func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
 	cfg := ag.Cfg
+	settings := session.LoadSettings()
 	themePref := fhruntime.CfgString(cfg, "theme", "auto")
+	if v, _ := settings["theme"].(string); strings.TrimSpace(v) != "" {
+		themePref = v
+	}
 	pal := DetectTheme(themePref)
 	vi := cfg["vim_mode"] == true
+	if v, ok := settings["vim_mode"].(bool); ok {
+		vi = v
+	}
 	mouse := cfg["mouse"] != false
+	if v, ok := settings["mouse"].(bool); ok {
+		mouse = v
+	}
 	showThink := cfg["show_thinking"] == true
+	if v, ok := settings["show_thinking"].(bool); ok {
+		showThink = v
+	}
 	barKind := fhruntime.CfgString(cfg, "context_bar", "line")
 	maxLineW := fhruntime.CfgInt(cfg, "max_line_width", fhruntime.DefaultMaxLineWidth)
 	if maxLineW < 0 {
 		maxLineW = 0
 	}
+	cmdDisplay := fhruntime.CfgString(cfg, "command_display", "summary")
+	if v, _ := settings["command_display"].(string); strings.TrimSpace(v) != "" {
+		cmdDisplay = v
+	}
+	cmdLvl := parseCommandLevel(cmdDisplay)
 
 	m := &Model{
 		SessDir:      sessDir,
@@ -226,6 +267,8 @@ func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
 		lastTermState:     tea.ProgramStateIdle,
 	}
 	m.syncDocWidths(false)
+	m.Doc.CommandLevel = cmdLvl
+	m.Doc.ExpandAll = cmdLvl == CommandsExpanded
 	m.Doc.MathMode = fhruntime.CfgString(cfg, "math_mode", "auto")
 	m.Doc.MathRendererCmd = fhruntime.CfgString(cfg, "math_renderer_cmd", "")
 	m.gitBranch = readGitBranch(cwd)
@@ -563,6 +606,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.followBottom()
 		return m, nil
 
+	case backendEventMsg:
+		return m.handleBackendEvent(msg.Ev)
+
 	case tea.MouseMsg:
 		return m.handleMouse(msg)
 
@@ -764,6 +810,45 @@ func (m *Model) showToast(msg string, ok bool, d time.Duration) tea.Cmd {
 	return tea.Tick(d, func(t time.Time) tea.Msg { return tickMsg{At: t} })
 }
 
+func (m *Model) cycleCommandDisplay() tea.Cmd {
+	lvl := m.Doc.CycleCommandLevel()
+	m.clampScroll()
+	lvlName := commandLevelName(lvl)
+	_ = session.SaveSetting("command_display", lvlName)
+	m.Agent.SetCfg("command_display", lvlName)
+	_ = m.Agent.SaveConfig()
+	switch lvl {
+	case CommandsExpanded:
+		return m.showToast("Commands: expanded", true, 1800*time.Millisecond)
+	case CommandsHidden:
+		return m.showToast("Commands: hidden", true, 1800*time.Millisecond)
+	default:
+		return m.showToast("Commands: summary", true, 1800*time.Millisecond)
+	}
+}
+
+func commandLevelName(lvl int) string {
+	switch lvl {
+	case CommandsExpanded:
+		return "expanded"
+	case CommandsHidden:
+		return "hidden"
+	default:
+		return "summary"
+	}
+}
+
+func parseCommandLevel(s string) int {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "expanded", "expand", "all":
+		return CommandsExpanded
+	case "hidden", "hide", "none":
+		return CommandsHidden
+	default:
+		return CommandsSummary
+	}
+}
+
 func normalizeSoundVolume(vol int) int {
 	if vol <= 0 {
 		return platform.DefaultNotifySoundVolume
@@ -785,7 +870,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if m.Modal != nil {
 		return m, nil
 	}
-	bannerLines, _, activityLines, _, vpH := m.layoutChrome()
+	bannerLines, compLines, activityLines, _, vpH := m.layoutChrome()
 	docLen := m.Doc.LineCount()
 	scroll := m.effectiveScroll(vpH, docLen)
 
@@ -818,6 +903,34 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.(type) {
 	case tea.MouseClickMsg:
+		compStartY := vpH + len(activityLines)
+		footerY := compStartY + len(compLines)
+		if ev.Button == tea.MouseLeft && m.Input.LastMetaRowOffset >= 0 && y == compStartY+m.Input.LastMetaRowOffset {
+			switch m.Input.MetaActionAt(ev.X) {
+			case "model":
+				if !m.Busy {
+					return m, m.openModelModal()
+				}
+				return m, nil
+			case "effort":
+				if !m.Busy {
+					return m, m.openEffortModal()
+				}
+				return m, nil
+			case "cmds":
+				return m, m.cycleCommandDisplay()
+			case "busy":
+				return m, m.toggleBusyMode()
+			}
+		}
+		if ev.Button == tea.MouseLeft && y == footerY {
+			if m.footerSessEnd > m.footerSessStart && ev.X >= m.footerSessStart && ev.X < m.footerSessEnd {
+				return m, m.openResumeModal()
+			}
+			if m.CWD != "" && ev.X >= m.footerCWDStart && ev.X < m.footerCWDEnd {
+				return m, m.openDirInExplorer(m.CWD)
+			}
+		}
 		if ev.Button == tea.MouseLeft && y >= vpH && y < vpH+len(activityLines) && !m.Follow {
 			m.followBottom()
 			return m, nil
@@ -1014,7 +1127,11 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.Busy {
-			m.Agent.Cancel()
+			if m.Backend != nil {
+				go func(b backend.Backend) { _ = b.Cancel(context.Background()) }(m.Backend)
+			} else {
+				m.Agent.Cancel()
+			}
 			m.RetryReason = ""
 			m.RetryUntil = time.Time{}
 			return m, m.showToast("Cancelling turn…", false, 2*time.Second)
@@ -1038,7 +1155,11 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.Busy {
-			m.Agent.Cancel()
+			if m.Backend != nil {
+				go func(b backend.Backend) { _ = b.Cancel(context.Background()) }(m.Backend)
+			} else {
+				m.Agent.Cancel()
+			}
 			m.RetryReason = ""
 			m.RetryUntil = time.Time{}
 			return m, m.showToast("Stopping turn…", false, 2*time.Second)
@@ -1056,16 +1177,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "ctrl+o":
-		lvl := m.Doc.CycleCommandLevel()
-		m.clampScroll()
-		switch lvl {
-		case CommandsExpanded:
-			return m, m.showToast("Commands: expanded", true, 1800*time.Millisecond)
-		case CommandsHidden:
-			return m, m.showToast("Commands: hidden", true, 1800*time.Millisecond)
-		default:
-			return m, m.showToast("Commands: summary", true, 1800*time.Millisecond)
-		}
+		return m, m.cycleCommandDisplay()
 
 	case "ctrl+f":
 		m.SearchMode = true
@@ -1119,6 +1231,18 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case "ctrl+end":
 		m.followBottom()
+		return m, nil
+
+	case "ctrl+m":
+		if !m.Busy {
+			return m, m.openModelModalWithEffort(true)
+		}
+		return m, nil
+
+	case "ctrl+e":
+		if !m.Busy {
+			return m, m.openEffortModal()
+		}
 		return m, nil
 
 	case "alt+p":
@@ -1210,10 +1334,11 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Completion navigation
-	if len(m.Input.Completions) > 0 {
+	if len(m.Input.Completions) > 0 && m.Input.CompKind != "slash-hint" {
 		switch key {
 		case "tab":
 			m.Input.AcceptCompletion()
+			m.refreshInputCompletions()
 			return m, nil
 		case "up":
 			m.Input.CompIdx--
@@ -1246,7 +1371,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.Input.MoveRight()
 	case "ctrl+a", "home":
 		m.Input.Home()
-	case "ctrl+e", "end":
+	case "end":
 		m.Input.End()
 	case "ctrl+u":
 		m.Input.KillToStart()
@@ -1536,6 +1661,26 @@ func (m *Model) submitMessage(text string, imgs []PlaceholderToken) tea.Cmd {
 }
 
 func (m *Model) startTurn(text string, dataParts []map[string]any) tea.Cmd {
+	if m.Backend != nil {
+		m.Busy = true
+		m.TurnStart = time.Now()
+		m.Activity = "Thinking"
+		m.lastTermState = tea.ProgramStateWorking
+		m.TurnCount++
+		m.Doc.AppendUserBand(text, m.TurnCount)
+		m.followBottom()
+		b := m.Backend
+		return tea.Batch(
+			m.scheduleTick(),
+			func() tea.Msg {
+				if err := b.Submit(context.Background(), backend.TurnRequest{Text: text}); err != nil {
+					return turnDoneMsg{Status: "error", Summary: err.Error(), Err: err, Dur: time.Since(m.TurnStart)}
+				}
+				return nil
+			},
+		)
+	}
+
 	if prob := session.CredentialsProblem(m.Agent.Cfg); prob != "" {
 		m.Doc.AppendNotice(prob+" Run /login to sign in.", false)
 		m.followBottom()
@@ -1591,6 +1736,12 @@ func (m *Model) queuePrompt(text string, dataParts []map[string]any) tea.Cmd {
 }
 
 func (m *Model) steerMessage(text string, dataParts []map[string]any) tea.Cmd {
+	if m.Backend != nil {
+		b := m.Backend
+		go func() { _ = b.Submit(context.Background(), backend.TurnRequest{Text: text, Delivery: "steer"}) }()
+		m.followBottom()
+		return m.showToast("Steering: "+truncateLabel(text, 40), true, 2*time.Second)
+	}
 	m.Agent.QueueMessage(text, dataParts)
 	m.followBottom()
 	return m.showToast("Steering: "+truncateLabel(text, 40), true, 2*time.Second)
@@ -1619,8 +1770,13 @@ func (m *Model) toggleBusyMode() tea.Cmd {
 
 func (m *Model) setPlanMode(on bool, source string) tea.Cmd {
 	m.PlanMode = on
-	m.Agent.SetPlanMode(on)
-	_ = m.Agent.SaveConfig()
+	if m.Backend != nil {
+		b := m.Backend
+		go func() { _ = b.SetPlanMode(context.Background(), on) }()
+	} else {
+		m.Agent.SetPlanMode(on)
+		_ = m.Agent.SaveConfig()
+	}
 	msg := "Mode: Build"
 	if on {
 		msg = "Mode: Plan (read-only)"
@@ -1652,6 +1808,19 @@ func (m *Model) releaseTUILock() {
 	}
 }
 
+func (m *Model) activeSessionID() string {
+	if m.Backend != nil {
+		if sid := m.Backend.SessionID(); sid != "" {
+			return sid
+		}
+	}
+	sid := filepath.Base(m.SessDir)
+	if sid == "." || sid == string(filepath.Separator) {
+		return ""
+	}
+	return sid
+}
+
 func (m *Model) termTitle() string {
 	base := "nowt"
 	if m.PlanMode {
@@ -1660,8 +1829,7 @@ func (m *Model) termTitle() string {
 	if m.Busy {
 		base = "● " + base
 	}
-	sid := filepath.Base(m.SessDir)
-	if sid != "" && sid != "." && sid != string(filepath.Separator) {
+	if sid := m.activeSessionID(); sid != "" {
 		base += " · " + sid
 	}
 	if m.SessionTitle != "" {
@@ -1695,59 +1863,59 @@ func (m *Model) termProgramStatus() *tea.ProgramStatus {
 func (m *Model) View() tea.View {
 	var content string
 	if !m.quitting {
-		if m.Modal != nil {
-			content = m.Modal.Render(m.Width, m.Height, m.Palette)
-		} else {
-			p := m.Palette
-			bannerLines, compLines, activityLines, footerLine, vpH := m.layoutChrome()
+		p := m.Palette
+		bannerLines, compLines, activityLines, footerLine, vpH := m.layoutChrome()
 
-			docLines := m.Doc.Lines()
-			if streamLines := m.renderedStreamLines(); len(streamLines) > 0 {
-				docLines = append([]string(nil), docLines...)
-				docLines = append(docLines, streamLines...)
-			}
-			scroll := m.effectiveScroll(vpH, len(docLines))
+		docLines := m.Doc.Lines()
+		if streamLines := m.renderedStreamLines(); len(streamLines) > 0 {
+			docLines = append([]string(nil), docLines...)
+			docLines = append(docLines, streamLines...)
+		}
+		scroll := m.effectiveScroll(vpH, len(docLines))
 
-			var matchSet map[int]bool
-			if m.SearchMode {
-				matchSet = m.Doc.MatchSet()
-			}
-			viewLines := make([]string, vpH)
-			for i := 0; i < vpH; i++ {
-				idx := scroll + i
-				if idx < len(docLines) {
-					ln := docLines[idx]
-					if m.HasSelection && idx < m.Doc.LineCount() {
-						if hl, ok := highlightSelectionLine(m.Doc.PlainLine(idx), idx, m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX, p); ok {
-							ln = hl
-						}
+		var matchSet map[int]bool
+		if m.SearchMode {
+			matchSet = m.Doc.MatchSet()
+		}
+		viewLines := make([]string, vpH)
+		for i := 0; i < vpH; i++ {
+			idx := scroll + i
+			if idx < len(docLines) {
+				ln := docLines[idx]
+				if m.HasSelection && idx < m.Doc.LineCount() {
+					if hl, ok := highlightSelectionLine(m.Doc.PlainLine(idx), idx, m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX, p); ok {
+						ln = hl
 					}
-					if matchSet != nil && matchSet[idx] {
-						ln = StyleFGBold(p.Warn).Render("▸") + " " + ln
-					}
-					viewLines[i] = ln
-				} else {
-					viewLines[i] = ""
 				}
+				if matchSet != nil && matchSet[idx] {
+					ln = StyleFGBold(p.Warn).Render("▸") + " " + ln
+				}
+				viewLines[i] = ln
+			} else {
+				viewLines[i] = ""
 			}
+		}
 
-			all := make([]string, 0, len(bannerLines)+vpH+len(activityLines)+len(compLines)+1)
-			all = append(all, bannerLines...)
-			all = append(all, viewLines...)
-			all = append(all, activityLines...)
-			all = append(all, compLines...)
-			all = append(all, footerLine)
-			for i, ln := range all {
-				if IsGraphicsLine(ln) {
-					all[i] = ln
-					continue
-				}
-				ln = strings.ReplaceAll(ln, "\n", " ")
-				if m.Width > 0 {
-					ln = xansi.Truncate(ln, m.Width, "")
-				}
+		all := make([]string, 0, len(bannerLines)+vpH+len(activityLines)+len(compLines)+1)
+		all = append(all, bannerLines...)
+		all = append(all, viewLines...)
+		all = append(all, activityLines...)
+		all = append(all, compLines...)
+		all = append(all, footerLine)
+		for i, ln := range all {
+			if IsGraphicsLine(ln) {
 				all[i] = ln
+				continue
 			}
+			ln = strings.ReplaceAll(ln, "\n", " ")
+			if m.Width > 0 {
+				ln = xansi.Truncate(ln, m.Width, "")
+			}
+			all[i] = ln
+		}
+		if m.Modal != nil {
+			content = m.Modal.RenderOver(all, m.Width, m.Height, m.Palette)
+		} else {
 			content = strings.Join(all, "\n")
 		}
 	}
@@ -1914,6 +2082,20 @@ func (m *Model) resolveModelDisplay(cfg map[string]any) (niceModel, provName str
 func (m *Model) composerMeta(cfg map[string]any) ComposerMeta {
 	niceModel, provName := m.resolveModelDisplay(cfg)
 	eff := fhruntime.CfgString(cfg, "reasoning_effort", "")
+	if m.Backend != nil {
+		_, bProvName, bModelID, bModelName, bEff := m.Backend.ModelDisplay()
+		if bModelName != "" {
+			niceModel = models.FriendlyModelName(bModelName)
+		} else if bModelID != "" {
+			niceModel = models.FriendlyModelName(bModelID)
+		}
+		if bProvName != "" {
+			provName = bProvName
+		}
+		if bEff != "" {
+			eff = bEff
+		}
+	}
 	mode := "Nowt"
 	if m.Input.IsShellInput() {
 		mode = "Shell"
@@ -1921,6 +2103,9 @@ func (m *Model) composerMeta(cfg map[string]any) ComposerMeta {
 		mode = "Plan"
 	}
 	var extras []string
+	if m.Backend != nil {
+		extras = append(extras, m.Backend.Name())
+	}
 	if m.BusyMode != "" {
 		extras = append(extras, m.BusyMode)
 	}
@@ -1947,8 +2132,34 @@ func (m *Model) composerMeta(cfg map[string]any) ComposerMeta {
 
 func (m *Model) turnCloseSummary() string {
 	cfg := m.Agent.CfgSnapshot()
-	meta := m.Agent.MetaSnapshot()
 	model := fhruntime.CfgString(cfg, "model", "")
+	if m.Backend != nil {
+		if _, _, bModelID, _, _ := m.Backend.ModelDisplay(); bModelID != "" {
+			model = bModelID
+		}
+		used := float64(m.BackendUsage.InputTokens + m.BackendUsage.CachedTokens)
+		win := float64(m.BackendUsage.ContextWindow)
+		if win <= 0 {
+			win = float64(m.contextWindowFor(cfg, model))
+		}
+		var parts []string
+		if used > 0 {
+			pct := 0.0
+			if win > 0 {
+				pct = (used / win) * 100
+			}
+			parts = append(parts, fmt.Sprintf("%s (%.0f%%)", formatCompactTokens(used), pct))
+		}
+		if cost := m.BackendUsage.CostUSD; cost > 0 {
+			if cost < 0.01 {
+				parts = append(parts, fmt.Sprintf("$%.4f", cost))
+			} else {
+				parts = append(parts, fmt.Sprintf("$%.2f", cost))
+			}
+		}
+		return strings.Join(parts, " · ")
+	}
+	meta := m.Agent.MetaSnapshot()
 	used := jsonFloat(meta["last_context_tokens"])
 	win := float64(m.contextWindowFor(cfg, model))
 	var parts []string
@@ -1981,12 +2192,42 @@ func formatCompactTokens(n float64) string {
 	return fmt.Sprintf("%.0f", n)
 }
 
+func (m *Model) openDirInExplorer(dir string) tea.Cmd {
+	opener := m.openDirFunc
+	if opener == nil {
+		opener = func(d string) error {
+			switch runtime.GOOS {
+			case "windows":
+				return exec.Command("explorer.exe", d).Start()
+			case "darwin":
+				return exec.Command("open", d).Start()
+			default:
+				return exec.Command("xdg-open", d).Start()
+			}
+		}
+	}
+	if err := opener(dir); err != nil {
+		return m.showToast("Failed to open folder: "+err.Error(), false, 2200*time.Millisecond)
+	}
+	msg := "Opened folder"
+	if runtime.GOOS == "windows" {
+		msg = "Opened in Explorer"
+	}
+	return m.showToast(msg, true, 1800*time.Millisecond)
+}
+
 func (m *Model) renderFooter() string {
 	p := m.Palette
 	cfg := m.Agent.CfgSnapshot()
 	model := fhruntime.CfgString(cfg, "model", "")
 	used := jsonFloat(m.Agent.MetaValue("last_context_tokens"))
 	win := float64(m.contextWindowFor(cfg, model))
+	if m.Backend != nil {
+		used = float64(m.BackendUsage.InputTokens + m.BackendUsage.CachedTokens)
+		if m.BackendUsage.ContextWindow > 0 {
+			win = float64(m.BackendUsage.ContextWindow)
+		}
+	}
 	pct := 0.0
 	if win > 0 {
 		pct = (used / win) * 100
@@ -2004,10 +2245,9 @@ func (m *Model) renderFooter() string {
 		cwdLabel += ":" + m.gitBranch
 	}
 
-	sessID := filepath.Base(m.SessDir)
-	if sessID == "." || sessID == string(filepath.Separator) {
-		sessID = ""
-	}
+	m.footerSessStart = 0
+	m.footerSessEnd = 0
+	sessID := m.activeSessionID()
 	if sessID != "" {
 		mid := StyleFG(p.Code).Render(sessID)
 		mw := lipgloss.Width(mid)
@@ -2019,9 +2259,13 @@ func (m *Model) renderFooter() string {
 			}
 			left := " " + StyleFG(p.Dim).Render(truncateLabel(cwdLabel, maxLeft))
 			lw := lipgloss.Width(left)
+			m.footerCWDStart = 1
+			m.footerCWDEnd = lw
 			gap1 := midStart - lw
 			gap2 := (m.Width - rw) - (midStart + mw)
 			if gap1 >= 1 && gap2 >= 1 {
+				m.footerSessStart = midStart
+				m.footerSessEnd = midStart + mw
 				return left + strings.Repeat(" ", gap1) + mid + strings.Repeat(" ", gap2) + right
 			}
 		}
@@ -2033,6 +2277,8 @@ func (m *Model) renderFooter() string {
 	}
 	left := " " + StyleFG(p.Dim).Render(truncateLabel(cwdLabel, maxLeft))
 	lw := lipgloss.Width(left)
+	m.footerCWDStart = 1
+	m.footerCWDEnd = lw
 	gap := m.Width - lw - rw
 	if gap < 1 {
 		gap = 1
@@ -2441,6 +2687,58 @@ func RunInteractive(opts cli.RunOptions) int {
 	p := tea.NewProgram(m)
 	m.program = p
 	ag.Observer = m.agentObserver()
+
+	// Optionally attach external backend (e.g. OpenCode v2 HTTP + SSE server).
+	settings := session.LoadSettings()
+	wantBackend := opts.Backend
+	if wantBackend == "" {
+		if b, _ := settings["backend"].(string); strings.TrimSpace(b) != "" {
+			wantBackend = strings.ToLower(strings.TrimSpace(b))
+		}
+	}
+	if wantBackend == "opencode" || opts.OpenCodeURL != "" {
+		ocURL := opts.OpenCodeURL
+		if ocURL == "" {
+			ocURL, _ = settings["opencode_url"].(string)
+		}
+		resolvedURL, dErr := backend.DiscoverOpenCodeURL(ocURL)
+		if dErr != nil {
+			fmt.Fprintln(os.Stderr, dErr)
+			return 1
+		}
+		sm := backend.LoadSessionMap("")
+		shortID := filepath.Base(sessDir)
+		var remoteID string
+		if opts.HasResume && opts.Resume != "" {
+			if sid, rid, rErr := sm.ResolveShortID(opts.Resume, "opencode"); rErr == nil {
+				shortID, remoteID = sid, rid
+			}
+		}
+		oc := backend.NewOpenCodeBackend(backend.OpenCodeConfig{
+			BaseURL:    resolvedURL,
+			Password:   backend.DiscoverOpenCodePassword(""),
+			Workdir:    cwd,
+			ShortID:    shortID,
+			RemoteID:   remoteID,
+			SessionMap: sm,
+			MintID:     func() string { return session.NewSessionID(session.SessionsDir()) },
+		})
+		startCtx, startCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if sErr := oc.Start(startCtx); sErr != nil {
+			startCancel()
+			fmt.Fprintf(os.Stderr, "Failed to connect to OpenCode backend at %s: %v\n", resolvedURL, sErr)
+			return 1
+		}
+		startCancel()
+		defer oc.Close()
+		m.attachBackend(oc, resolvedURL)
+		if remoteID != "" {
+			if entries, title, swErr := oc.SwitchSession(context.Background(), remoteID); swErr == nil {
+				m.SessionTitle = title
+				m.replayBackendTimeline(entries)
+			}
+		}
+	}
 
 	if strings.TrimSpace(opts.FirstMessage) != "" {
 		go func() {

@@ -49,6 +49,8 @@ type RunOptions struct {
 	APIBase      string
 	APIKeyEnv    string
 	Shell        string
+	Backend      string
+	OpenCodeURL  string
 	FirstMessage string
 }
 
@@ -195,6 +197,23 @@ func parseTopLevel(args []string) (opts RunOptions, subcmd string, subArgs []str
 			}
 			opts.Shell = args[i+1]
 			i += 2
+		case "--backend":
+			if i+1 >= len(args) {
+				return opts, "", nil, false, fmt.Errorf("--backend requires a value (native|opencode)")
+			}
+			opts.Backend = strings.ToLower(strings.TrimSpace(args[i+1]))
+			if opts.Backend != "native" && opts.Backend != "opencode" {
+				return opts, "", nil, false, fmt.Errorf("unknown backend %q (expected native or opencode)", args[i+1])
+			}
+			i += 2
+		case "--opencode":
+			opts.Backend = "opencode"
+			if i+1 < len(args) && (strings.HasPrefix(args[i+1], "http://") || strings.HasPrefix(args[i+1], "https://")) {
+				opts.OpenCodeURL = args[i+1]
+				i += 2
+			} else {
+				i++
+			}
 		default:
 			if strings.HasPrefix(a, "-") {
 				return opts, "", nil, false, fmt.Errorf("unknown flag: %s", a)
@@ -335,6 +354,8 @@ Options:
       --api-base URL       Override API base URL
       --api-key-env VAR    Override API key environment variable
       --shell MODE         Shell tool: auto (bash on Linux, pwsh on Windows), bash, pwsh, powershell, cmd
+      --backend NAME       Agent backend: native (default) or opencode
+      --opencode [URL]     Use OpenCode v2 server backend (auto-discovers running service if URL omitted)
       --version            Print version
 `)
 }
