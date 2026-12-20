@@ -359,9 +359,12 @@ func RenderMarkdownWithMath(md string, p Palette, width int, mathMode, customRen
 		width = 20
 	}
 	cleaned, mathBlocks, mathInlines := ExtractMath(md)
+	// Let glamour render block structure without wrapping; reflow's wrapper strands short
+	// trailing words (e.g. "to" alone) at some widths. The post-pass below wraps each
+	// line with x's Wordwrap and keeps the paragraph's own prefix.
 	r, err := glamour.NewTermRenderer(
 		glamour.WithStyles(GlamourStyle(p)),
-		glamour.WithWordWrap(width),
+		glamour.WithWordWrap(0),
 	)
 	if err != nil {
 		w := WrapText(md, width)
@@ -441,9 +444,30 @@ func RenderMarkdownWithMath(md string, p Palette, width int, mathMode, customRen
 		if idx < len(expandedPlain) {
 			pl = expandedPlain[idx]
 		}
-		if IsGraphicsLine(ln) || xansi.StringWidth(ln) <= width {
+		lnW := xansi.StringWidth(ln)
+		if IsGraphicsLine(ln) || lnW <= width {
 			wrappedStyled = append(wrappedStyled, ln)
 			wrappedPlain = append(wrappedPlain, pl)
+			continue
+		}
+		// Keep block prefixes (list bullets, ordered markers, quote bars) on the first
+		// row and indent continuation rows by the same width instead of wrapping them
+		// into the text and stranding words.
+		prefixW := wrapPrefixWidth(xansi.Strip(ln))
+		if prefixW > 0 && width-prefixW >= 8 {
+			head := xansi.Cut(ln, 0, prefixW)
+			body := xansi.Cut(ln, prefixW, lnW)
+			hw := xansi.Hardwrap(xansi.Wordwrap(body, width-prefixW, ""), width-prefixW, false)
+			parts := strings.Split(strings.TrimRight(hw, "\r\n"), "\n")
+			indent := strings.Repeat(" ", prefixW)
+			for i, pt := range parts {
+				row := indent + pt
+				if i == 0 {
+					row = head + pt
+				}
+				wrappedStyled = append(wrappedStyled, row)
+				wrappedPlain = append(wrappedPlain, xansi.Strip(row))
+			}
 			continue
 		}
 		hw := xansi.Hardwrap(xansi.Wordwrap(ln, width, ""), width, false)
@@ -454,6 +478,26 @@ func RenderMarkdownWithMath(md string, p Palette, width int, mathMode, customRen
 		}
 	}
 	return wrappedStyled, wrappedPlain
+}
+
+// wrapPrefixWidth returns the visible width of a leading markdown list/quote marker
+// on an already-rendered line: leading spaces plus "• ", "│ ", or "N. " / "N) ".
+func wrapPrefixWidth(plain string) int {
+	trimmed := strings.TrimLeft(plain, " ")
+	lead := len([]rune(plain)) - len([]rune(trimmed))
+	for _, marker := range []string{"• ", "│ ", "▌ "} {
+		if strings.HasPrefix(trimmed, marker) {
+			return lead + xansi.StringWidth(marker)
+		}
+	}
+	i := 0
+	for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+		i++
+	}
+	if i > 0 && i+1 < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') && trimmed[i+1] == ' ' {
+		return lead + i + 2
+	}
+	return 0
 }
 
 // WrapText wraps text on word boundaries respecting ANSI sequences and CJK/emoji widths,

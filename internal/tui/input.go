@@ -1169,7 +1169,6 @@ func renderComposerMetaWithSpans(meta ComposerMeta, p Palette, bandBG lipgloss.C
 				spans = append(spans, MetaSpan{Action: action, Start: base, End: end})
 			}
 		}
-		addTailSpan("cmds hidden", "cmds")
 		addTailSpan("queue", "busy")
 		addTailSpan("steer", "busy")
 	}
@@ -1208,6 +1207,44 @@ func wrapComposerLine(runes []rune, lineStartPos, cursorPos, contentW int, focus
 		runToken
 	)
 
+	// Greedy word-aware wrap: record the rune indices where a new row starts. A row breaks
+	// after the last space that fits when there is one; otherwise the long word is hard-broken.
+	widthOf := func(r rune) int {
+		if r < 0x20 || r > 0x7e {
+			return uniseg.StringWidth(string(r))
+		}
+		return 1
+	}
+	breaks := map[int]bool{}
+	for i := 0; i < len(runes); {
+		w := 0
+		j := i
+		lastSpace := -1
+		for j < len(runes) {
+			rw := widthOf(runes[j])
+			if j > i && w+rw > contentW {
+				break
+			}
+			if runes[j] == ' ' {
+				lastSpace = j
+			}
+			w += rw
+			j++
+		}
+		if j >= len(runes) {
+			break
+		}
+		next := j
+		if lastSpace >= i {
+			next = lastSpace + 1
+		}
+		if next <= i {
+			next = i + 1
+		}
+		breaks[next] = true
+		i = next
+	}
+
 	var rows []string
 	var cur strings.Builder
 	var runBuf strings.Builder
@@ -1226,17 +1263,11 @@ func wrapComposerLine(runes []rune, lineStartPos, cursorPos, contentW int, focus
 		runKind = runNone
 	}
 
-	curW := 0
 	for i, r := range runes {
-		w := 1
-		if r < 0x20 || r > 0x7e {
-			w = uniseg.StringWidth(string(r))
-		}
-		if curW+w > contentW && curW > 0 {
+		if i > 0 && breaks[i] {
 			flushRun()
 			rows = append(rows, cur.String())
 			cur.Reset()
-			curW = 0
 		}
 		isCur := focused && (lineStartPos+i == cursorPos)
 		if isCur {
@@ -1253,7 +1284,6 @@ func wrapComposerLine(runes []rune, lineStartPos, cursorPos, contentW int, focus
 			runKind = wantKind
 			runBuf.WriteRune(r)
 		}
-		curW += w
 	}
 	flushRun()
 	if focused && cursorPos == lineStartPos+len(runes) {

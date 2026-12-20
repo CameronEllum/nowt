@@ -189,6 +189,7 @@ type Model struct {
 	CopyToast      string
 	CopyToastOK    bool
 	CopyToastUntil time.Time
+	pendingSteer   []string
 
 	program         *tea.Program
 	quitting        bool
@@ -495,6 +496,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case turnDoneMsg:
 		m.Busy = false
+		m.pendingSteer = nil
 		m.Activity = ""
 		m.RetryReason = ""
 		m.RetryUntil = time.Time{}
@@ -756,13 +758,13 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 				m.Doc.AppendReply(txt)
 				m.resetStreamCache()
 			}
-			if txt, _ := data["text"].(string); txt != "" {
+			if txt, _ := data["text"].(string); txt != "" && !m.consumePendingSteer(txt) {
 				m.TurnCount++
 				m.Doc.AppendUserBand(txt, m.TurnCount)
 			}
 		}
 	case "steered":
-		if txt, _ := data["text"].(string); txt != "" {
+		if txt, _ := data["text"].(string); txt != "" && !m.consumePendingSteer(txt) {
 			m.TurnCount++
 			m.Doc.AppendUserBand(txt, m.TurnCount)
 		}
@@ -870,9 +872,12 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if m.Modal != nil {
 		return m, nil
 	}
-	bannerLines, compLines, activityLines, _, vpH := m.layoutChrome()
-	docLen := m.Doc.LineCount()
-	scroll := m.effectiveScroll(vpH, docLen)
+	bannerLines, compLines, activityLines, footerLine, vpH := m.layoutChrome()
+	docLines := m.Doc.Lines()
+	if sl := m.renderedStreamLines(); len(sl) > 0 {
+		docLines = append(append([]string(nil), docLines...), sl...)
+	}
+	scroll := m.effectiveScroll(vpH, len(docLines))
 
 	ev := msg.Mouse()
 	if wheel, ok := msg.(tea.MouseWheelMsg); ok {
@@ -885,82 +890,46 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	y := ev.Y - len(bannerLines)
-	if y < 0 {
-		switch msg.(type) {
-		case tea.MouseClickMsg, tea.MouseMotionMsg:
-			return m, nil
+	bannerLen := len(bannerLines)
+	rowsLen := bannerLen + vpH + len(activityLines) + len(compLines) + 1
+	clampRow := func(row int) int {
+		if row < bannerLen {
+			return bannerLen
 		}
-	}
-
-	docLine := scroll + y
-	if docLine < 0 {
-		docLine = 0
-	}
-	if docLen > 0 && docLine >= docLen {
-		docLine = docLen - 1
+		if row > rowsLen-1 {
+			return rowsLen - 1
+		}
+		return row
 	}
 
 	switch msg.(type) {
 	case tea.MouseClickMsg:
-		compStartY := vpH + len(activityLines)
-		footerY := compStartY + len(compLines)
-		if ev.Button == tea.MouseLeft && m.Input.LastMetaRowOffset >= 0 && y == compStartY+m.Input.LastMetaRowOffset {
-			switch m.Input.MetaActionAt(ev.X) {
-			case "model":
-				if !m.Busy {
-					return m, m.openModelModal()
-				}
-				return m, nil
-			case "effort":
-				if !m.Busy {
-					return m, m.openEffortModal()
-				}
-				return m, nil
-			case "cmds":
-				return m, m.cycleCommandDisplay()
-			case "busy":
-				return m, m.toggleBusyMode()
-			}
-		}
-		if ev.Button == tea.MouseLeft && y == footerY {
-			if m.footerSessEnd > m.footerSessStart && ev.X >= m.footerSessStart && ev.X < m.footerSessEnd {
-				return m, m.openResumeModal()
-			}
-			if m.CWD != "" && ev.X >= m.footerCWDStart && ev.X < m.footerCWDEnd {
-				return m, m.openDirInExplorer(m.CWD)
-			}
-		}
-		if ev.Button == tea.MouseLeft && y >= vpH && y < vpH+len(activityLines) && !m.Follow {
-			m.followBottom()
+		if ev.Button != tea.MouseLeft || ev.Y < bannerLen {
 			return m, nil
 		}
-		if ev.Button == tea.MouseLeft && y < vpH {
-			m.DragActive = true
-			m.HasSelection = true
-			m.DragStartY = docLine
-			m.DragStartX = ev.X
-			m.DragEndY = docLine
-			m.DragEndX = ev.X
-		}
+		row := clampRow(ev.Y)
+		m.DragActive = true
+		m.HasSelection = true
+		m.DragStartY = row
+		m.DragStartX = ev.X
+		m.DragEndY = row
+		m.DragEndX = ev.X
 	case tea.MouseMotionMsg:
 		if m.DragActive {
-			m.DragEndY = docLine
+			m.DragEndY = clampRow(ev.Y)
 			m.DragEndX = ev.X
 		}
 	case tea.MouseReleaseMsg:
 		if m.DragActive {
 			m.DragActive = false
-			m.DragEndY = docLine
+			m.DragEndY = clampRow(ev.Y)
 			m.DragEndX = ev.X
 			if m.DragStartY == m.DragEndY && m.DragStartX == m.DragEndX {
 				m.HasSelection = false
-				if m.Doc.ToggleBlockAt(docLine) {
-					m.clampScroll()
-				}
-				return m, nil
+				return m, m.handleRowClick(m.DragStartY, m.DragStartX)
 			}
-			sel := m.Doc.ExtractRange(m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX)
+			rows := m.screenPlainRows(docLines, bannerLen, vpH, scroll, activityLines, compLines, footerLine)
+			sel := extractPlainRange(rows, m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX)
 			if strings.TrimSpace(sel) == "" {
 				m.HasSelection = false
 				return m, nil
@@ -972,6 +941,182 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+// handleRowClick runs a single click action for the screen row (deferred to release so a
+// drag over clickable text selects and copies it instead).
+func (m *Model) handleRowClick(screenY, x int) tea.Cmd {
+	bannerLines, compLines, activityLines, _, vpH := m.layoutChrome()
+	y := screenY - len(bannerLines)
+	if y < 0 {
+		return nil
+	}
+	if y < vpH {
+		scroll := m.effectiveScroll(vpH, m.Doc.LineCount())
+		if m.Doc.ToggleBlockAt(scroll + y) {
+			m.clampScroll()
+		}
+		return nil
+	}
+	if y < vpH+len(activityLines) {
+		if !m.Follow {
+			m.followBottom()
+		}
+		return nil
+	}
+	compStartY := vpH + len(activityLines)
+	if m.Input.LastMetaRowOffset >= 0 && y == compStartY+m.Input.LastMetaRowOffset {
+		switch m.Input.MetaActionAt(x) {
+		case "model":
+			if !m.Busy {
+				return m.openModelModal()
+			}
+		case "effort":
+			if !m.Busy {
+				return m.openEffortModal()
+			}
+		case "busy":
+			return m.toggleBusyMode()
+		}
+		return nil
+	}
+	footerY := compStartY + len(compLines)
+	if y == footerY {
+		if m.footerSessEnd > m.footerSessStart && x >= m.footerSessStart && x < m.footerSessEnd {
+			return m.openResumeModal()
+		}
+		if m.CWD != "" && x >= m.footerCWDStart && x < m.footerCWDEnd {
+			return m.openDirInExplorer(m.CWD)
+		}
+	}
+	return nil
+}
+
+// screenPlainRows returns the stripped text of every screen row (banner rows are empty),
+// aligned with the rows rendered in View for selection and row hit-testing.
+func (m *Model) screenPlainRows(docLines []string, bannerLen, vpH, scroll int, activityLines, compLines []string, footerLine string) []string {
+	docCount := m.Doc.LineCount()
+	rows := make([]string, 0, bannerLen+vpH+len(activityLines)+len(compLines)+1)
+	for i := 0; i < bannerLen; i++ {
+		rows = append(rows, "")
+	}
+	for i := 0; i < vpH; i++ {
+		idx := scroll + i
+		switch {
+		case idx < 0 || idx >= len(docLines):
+			rows = append(rows, "")
+		case idx < docCount:
+			rows = append(rows, m.Doc.PlainLine(idx))
+		default:
+			rows = append(rows, xansi.Strip(docLines[idx]))
+		}
+	}
+	for _, ln := range activityLines {
+		if IsGraphicsLine(ln) {
+			rows = append(rows, "")
+		} else {
+			rows = append(rows, xansi.Strip(ln))
+		}
+	}
+	for _, ln := range compLines {
+		rows = append(rows, xansi.Strip(ln))
+	}
+	rows = append(rows, xansi.Strip(footerLine))
+	return rows
+}
+
+// extractPlainRange slices plain rows between screen coordinates (row, column).
+func extractPlainRange(rows []string, sY, sX, eY, eX int) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	if sY > eY || (sY == eY && sX > eX) {
+		sY, eY = eY, sY
+		sX, eX = eX, sX
+	}
+	if sY < 0 {
+		sY = 0
+		sX = 0
+	}
+	if eY >= len(rows) {
+		eY = len(rows) - 1
+	}
+	if sY >= len(rows) || eY < sY {
+		return ""
+	}
+	var out []string
+	for ln := sY; ln <= eY; ln++ {
+		runes := []rune(rows[ln])
+		a := 0
+		b := len(runes)
+		if ln == sY && sX > 0 {
+			a = sX
+			if a > len(runes) {
+				a = len(runes)
+			}
+		}
+		if ln == eY && eX >= 0 && eX+1 < len(runes) {
+			b = eX + 1
+		}
+		if b < a {
+			b = a
+		}
+		out = append(out, string(runes[a:b]))
+	}
+	return strings.Join(out, "\n")
+}
+
+// SelectionText returns the plain text covered by the current screen selection.
+func (m *Model) SelectionText() string {
+	if !m.HasSelection {
+		return ""
+	}
+	bannerLines, compLines, activityLines, footerLine, vpH := m.layoutChrome()
+	docLines := m.Doc.Lines()
+	if sl := m.renderedStreamLines(); len(sl) > 0 {
+		docLines = append(append([]string(nil), docLines...), sl...)
+	}
+	scroll := m.effectiveScroll(vpH, len(docLines))
+	rows := m.screenPlainRows(docLines, len(bannerLines), vpH, scroll, activityLines, compLines, footerLine)
+	return extractPlainRange(rows, m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX)
+}
+
+// highlightStyledSelection overlays the selection highlight on a styled screen row.
+func highlightStyledSelection(styled, plain string, rowIdx, sY, sX, eY, eX int, p Palette) (string, bool) {
+	if sY > eY || (sY == eY && sX > eX) {
+		sY, eY = eY, sY
+		sX, eX = eX, sX
+	}
+	if rowIdx < sY || rowIdx > eY {
+		return "", false
+	}
+	runes := []rune(plain)
+	start := 0
+	end := len(runes)
+	if rowIdx == sY && sX > 0 {
+		start = sX
+		if start > len(runes) {
+			start = len(runes)
+		}
+	}
+	if rowIdx == eY && eX >= 0 && eX+1 < len(runes) {
+		end = eX + 1
+	}
+	if end <= start {
+		return "", false
+	}
+	total := xansi.StringWidth(styled)
+	if start > total {
+		start = total
+	}
+	if end > total {
+		end = total
+	}
+	if end <= start {
+		return "", false
+	}
+	selStyle := lipgloss.NewStyle().Background(lipgloss.Color(p.Accent)).Foreground(lipgloss.Color(p.Band))
+	return xansi.Cut(styled, 0, start) + selStyle.Render(string(runes[start:end])) + xansi.Cut(styled, end, total), true
 }
 
 func (m *Model) handlePaste(content string) (tea.Model, tea.Cmd) {
@@ -1116,7 +1261,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch key {
 	case "ctrl+c":
 		if m.HasSelection && !m.Busy {
-			sel := m.Doc.ExtractRange(m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX)
+			sel := m.SelectionText()
 			m.HasSelection = false
 			if strings.TrimSpace(sel) != "" {
 				return m, func() tea.Msg {
@@ -1745,15 +1890,31 @@ func (m *Model) queuePrompt(text string, dataParts []map[string]any) tea.Cmd {
 	return m.showToast(fmt.Sprintf("Queued (%d): %s", len(m.QueuedPrompts), truncateLabel(text, 36)), true, 2*time.Second)
 }
 
+// consumePendingSteer removes text from the locally-displayed steered queue and
+// reports whether it was already shown as a user band on submit.
+func (m *Model) consumePendingSteer(text string) bool {
+	for i, p := range m.pendingSteer {
+		if p == text {
+			m.pendingSteer = append(m.pendingSteer[:i], m.pendingSteer[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Model) steerMessage(text string, dataParts []map[string]any) tea.Cmd {
+	// Show the steered prompt immediately instead of waiting for the model loop to
+	// deliver it; consumePendingSteer suppresses the duplicate band on the event.
+	m.pendingSteer = append(m.pendingSteer, text)
+	m.TurnCount++
+	m.Doc.AppendUserBand(text, m.TurnCount)
+	m.followBottom()
 	if m.Backend != nil {
 		b := m.Backend
 		go func() { _ = b.Submit(context.Background(), backend.TurnRequest{Text: text, Delivery: "steer"}) }()
-		m.followBottom()
 		return m.showToast("Steering: "+truncateLabel(text, 40), true, 2*time.Second)
 	}
 	m.Agent.QueueMessage(text, dataParts)
-	m.followBottom()
 	return m.showToast("Steering: "+truncateLabel(text, 40), true, 2*time.Second)
 }
 
@@ -1892,11 +2053,7 @@ func (m *Model) View() tea.View {
 			idx := scroll + i
 			if idx < len(docLines) {
 				ln := docLines[idx]
-				if m.HasSelection && idx < m.Doc.LineCount() {
-					if hl, ok := highlightSelectionLine(m.Doc.PlainLine(idx), idx, m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX, p); ok {
-						ln = hl
-					}
-				}
+
 				if matchSet != nil && matchSet[idx] {
 					ln = StyleFGBold(p.Warn).Render("▸") + " " + ln
 				}
@@ -1922,6 +2079,14 @@ func (m *Model) View() tea.View {
 				ln = xansi.Truncate(ln, m.Width, "")
 			}
 			all[i] = ln
+		}
+		if m.HasSelection {
+			plainRows := m.screenPlainRows(docLines, len(bannerLines), vpH, scroll, activityLines, compLines, footerLine)
+			for i := len(bannerLines); i < len(all) && i < len(plainRows); i++ {
+				if hl, ok := highlightStyledSelection(all[i], plainRows[i], i, m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX, p); ok {
+					all[i] = hl
+				}
+			}
 		}
 		if m.Modal != nil {
 			content = m.Modal.RenderOver(all, m.Width, m.Height, m.Palette)
@@ -2122,9 +2287,6 @@ func (m *Model) composerMeta(cfg map[string]any) ComposerMeta {
 	if len(m.QueuedPrompts) > 0 {
 		extras = append(extras, fmt.Sprintf("%d queued", len(m.QueuedPrompts)))
 	}
-	if m.Doc != nil && m.Doc.CommandLevel == CommandsHidden {
-		extras = append(extras, "cmds hidden")
-	}
 	if m.Input.ViEnabled {
 		extras = append(extras, "vi:"+m.Input.ViMode)
 	}
@@ -2247,7 +2409,18 @@ func (m *Model) renderFooter() string {
 	if used > 0 {
 		ctxPart = fmt.Sprintf("%s (%.0f%%)", formatCompactTokens(used), pct)
 	}
-	right := StyleFG(p.Dim).Render(ctxPart+"  ") + StyleFG(p.Text).Render("ctrl+p") + StyleFG(p.Dim).Render(" commands · ") + StyleFG(p.Text).Render("?") + StyleFG(p.Dim).Render(" help ")
+	backendPart := ""
+	if m.Backend != nil {
+		name := m.BackendName
+		if name == "" {
+			name = m.Backend.Name()
+		}
+		if !strings.EqualFold(name, "native") {
+			backendPart = StyleFG(p.Warn).Render(name) + StyleFG(p.Dim).Render("  ")
+		}
+	}
+
+	right := backendPart + StyleFG(p.Dim).Render(ctxPart+"  ") + StyleFG(p.Text).Render("ctrl+p") + StyleFG(p.Dim).Render(" commands · ") + StyleFG(p.Text).Render("?") + StyleFG(p.Dim).Render(" help ")
 
 	rw := lipgloss.Width(right)
 	cwdLabel := m.CWD
@@ -2360,33 +2533,6 @@ func (m *Model) effectiveScroll(vpH, totalLines int) int {
 		scroll = 0
 	}
 	return scroll
-}
-
-func highlightSelectionLine(plainLine string, lineIdx, sY, sX, eY, eX int, p Palette) (string, bool) {
-	if sY > eY || (sY == eY && sX > eX) {
-		sY, eY = eY, sY
-		sX, eX = eX, sX
-	}
-	if lineIdx < sY || lineIdx > eY {
-		return "", false
-	}
-	runes := []rune(plainLine)
-	start := 0
-	end := len(runes)
-	if lineIdx == sY && sX > 0 {
-		start = sX
-		if start > len(runes) {
-			start = len(runes)
-		}
-	}
-	if lineIdx == eY && eX >= 0 && eX+1 < len(runes) {
-		end = eX + 1
-	}
-	if end <= start {
-		return "", false
-	}
-	selStyle := lipgloss.NewStyle().Background(lipgloss.Color(p.Accent)).Foreground(lipgloss.Color(p.Band))
-	return StyleFG(p.Text).Render(string(runes[:start])) + selStyle.Render(string(runes[start:end])) + StyleFG(p.Text).Render(string(runes[end:])), true
 }
 
 func (m *Model) viewportHeight() int {

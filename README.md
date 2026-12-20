@@ -206,6 +206,7 @@ Nowt works out of the box inside **Herdr** (and `tmux` / SSH terminals) with no 
 - **Native Herdr Sidebar Status (OSC 7501):** Bubble Tea `ProgramStatus` reports `idle`, `working`, `done`, and `error` (`app=nowt`) directly through the PTY stream alongside terminal window titles (`nowt`, `nowt · plan`, `● nowt · working`).
 - **Safe Parallel Panes (`tui.lock`):** Each open TUI pane holds `.state/tui.lock` on its session. Opening a second Herdr pane in the same directory checks `session.IsActive` and starts a fresh session automatically instead of colliding on `--continue`. Use `nowt --resume` to reattach intentionally.
 - **SSH Clipboard (OSC 52):** `/copy` and mouse drag-selection copy over SSH to your local clipboard when `SSH_CONNECTION` or `SSH_TTY` is set.
+- **Selection & Copy:** drag-select copies from the transcript, activity line, composer edit box, the model/effort/mode meta row, and the bottom footer. Clickable items fire on click (press+release without a drag); dragging over them selects their text instead. `Ctrl+C` copies the active selection and `Esc` clears it.
 
 ---
 

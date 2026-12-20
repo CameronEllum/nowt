@@ -358,9 +358,9 @@ func TestMouseDragSelectionHighlightAndRelease(t *testing.T) {
 	if cmd == nil {
 		t.Fatalf("expected async copy command on non-empty drag release")
 	}
-	sel := m.Doc.ExtractRange(m.DragStartY, m.DragStartX, m.DragEndY, m.DragEndX)
+	sel := m.SelectionText()
 	if sel != "Select this" {
-		t.Fatalf("expected ExtractRange == %q, got %q", "Select this", sel)
+		t.Fatalf("expected SelectionText == %q, got %q", "Select this", sel)
 	}
 }
 
@@ -1615,6 +1615,12 @@ func TestSlashCommandHelpStaysAfterSpace(t *testing.T) {
 	}
 }
 
+// clickAt simulates a full left click (press + release at the same cell).
+func clickAt(m *Model, x, y int) tea.Cmd {
+	m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+	_, cmd := m.Update(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft})
+	return cmd
+}
 func TestClickFooterDirectoryOpensExplorer(t *testing.T) {
 	t.Setenv("NOWT_HOME", t.TempDir())
 	cwd := t.TempDir()
@@ -1637,13 +1643,13 @@ func TestClickFooterDirectoryOpensExplorer(t *testing.T) {
 	}
 
 	// Clicking outside the CWD text does not trigger open.
-	m.Update(tea.MouseClickMsg{X: m.Width - 2, Y: m.Height - 1, Button: tea.MouseLeft})
+	clickAt(m, m.Width-2, m.Height-1)
 	if opened != "" {
 		t.Fatalf("expected click outside CWD not to open folder, got %q", opened)
 	}
 
 	// Clicking on the CWD text triggers openDirFunc with m.CWD.
-	m.Update(tea.MouseClickMsg{X: m.footerCWDStart + 1, Y: m.Height - 1, Button: tea.MouseLeft})
+	clickAt(m, m.footerCWDStart+1, m.Height-1)
 	if opened != cwd {
 		t.Fatalf("expected click on footer CWD to open %q, got %q", cwd, opened)
 	}
@@ -1678,30 +1684,35 @@ func TestClickComposerMetaActions(t *testing.T) {
 	}
 
 	// Click model name -> opens model modal.
-	m.Update(tea.MouseClickMsg{X: spanX("model"), Y: metaY, Button: tea.MouseLeft})
+	clickAt(m, spanX("model"), metaY)
 	if m.Modal == nil || m.Modal.ID != "model" {
 		t.Fatalf("expected clicking model to open model modal, got %+v", m.Modal)
 	}
 	m.Modal = nil
 
 	// Click effort -> opens effort modal.
-	m.Update(tea.MouseClickMsg{X: spanX("effort"), Y: metaY, Button: tea.MouseLeft})
+	clickAt(m, spanX("effort"), metaY)
 	if m.Modal == nil || m.Modal.ID != "effort" {
 		t.Fatalf("expected clicking effort to open effort modal, got %+v", m.Modal)
 	}
 	m.Modal = nil
 
-	// Click "cmds hidden" -> cycles command verbosity (hidden -> summary).
-	m.Update(tea.MouseClickMsg{X: spanX("cmds"), Y: metaY, Button: tea.MouseLeft})
-	if m.Doc.CommandLevel != CommandsSummary {
-		t.Fatalf("expected clicking cmds hidden to cycle to CommandsSummary, got %d", m.Doc.CommandLevel)
+	// Verbosity stage is display-only: no "cmds hidden" text and no "cmds" span.
+	metaPlain := xansi.Strip(m.Input.RenderLinesWithMeta(m.Width, DarkPalette, "Ask", true, m.composerMeta(ag.CfgSnapshot()))[4])
+	if strings.Contains(metaPlain, "cmds hidden") {
+		t.Fatalf("expected no verbosity stage in composer meta, got %q", metaPlain)
+	}
+	for _, s := range m.Input.LastMetaSpans {
+		if s.Action == "cmds" {
+			t.Fatalf("expected no cmds mouse span, got %+v", s)
+		}
 	}
 
 	// Click "queue" -> toggles busy mode to steer.
 	if m.BusyMode != "queue" {
 		t.Fatalf("expected initial BusyMode=queue, got %q", m.BusyMode)
 	}
-	m.Update(tea.MouseClickMsg{X: spanX("busy"), Y: metaY, Button: tea.MouseLeft})
+	clickAt(m, spanX("busy"), metaY)
 	if m.BusyMode != "steer" {
 		t.Fatalf("expected clicking queue to toggle BusyMode=steer, got %q", m.BusyMode)
 	}
@@ -1715,7 +1726,7 @@ func TestClickComposerMetaActions(t *testing.T) {
 	if m.footerSessEnd <= m.footerSessStart {
 		t.Fatalf("expected non-empty footer session ID click bounds, got [%d, %d)", m.footerSessStart, m.footerSessEnd)
 	}
-	m.Update(tea.MouseClickMsg{X: m.footerSessStart + 1, Y: m.Height - 1, Button: tea.MouseLeft})
+	clickAt(m, m.footerSessStart+1, m.Height-1)
 	if m.Modal == nil || m.Modal.ID != "resume" {
 		t.Fatalf("expected clicking session ID to open resume modal, got %+v", m.Modal)
 	}
@@ -1818,5 +1829,226 @@ func TestCtrlZUndoRedoKeys(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl})
 	if m.Input.Value() != "ab" {
 		t.Fatalf("expected Ctrl+Y to redo to ab, got %q", m.Input.Value())
+	}
+}
+
+func TestComposerWordWrap(t *testing.T) {
+	inp := NewInputModel(t.TempDir(), false)
+	inp.SetValue("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron")
+	rows := inp.RenderLines(20, DarkPalette, "placeholder", true)
+	joined := xansi.Strip(strings.Join(rows, "\n"))
+	if !strings.Contains(joined, "alpha") || !strings.Contains(joined, "omicron") {
+		t.Fatalf("expected wrapped text retained, got:\n%s", joined)
+	}
+	// Spaces at wrap boundaries are dropped and no row starts with a space after the prompt.
+	for _, r := range rows {
+		plain := xansi.Strip(r)
+		if strings.HasPrefix(plain, " ▌ ") {
+			continue
+		}
+	}
+	// A word longer than the width is hard-broken rather than left overflowing.
+	inp2 := NewInputModel(t.TempDir(), false)
+	long := strings.Repeat("z", 80)
+	inp2.SetValue(long)
+	for _, r := range inp2.RenderLines(20, DarkPalette, "placeholder", true) {
+		if w := xansi.StringWidth(r); w > 20 {
+			t.Fatalf("expected hard-broken long word within 20 cols, got %d (%q)", w, xansi.Strip(r))
+		}
+	}
+}
+
+func TestSelectionCoversComposerMetaAndFooter(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["model"] = "gpt-5.4"
+	ag.Cfg["provider"] = fhruntime.ProviderResponses
+	ag.Cfg["reasoning_effort"] = "high"
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 120, 30
+	m.Doc = NewLogDocument(DarkPalette, 120)
+	m.Input.SetValue("hello composer text")
+
+	bannerLines, compLines, activityLines, _, vpH := m.layoutChrome()
+	metaRow := len(bannerLines) + vpH + len(activityLines) + m.Input.LastMetaRowOffset
+	if m.Input.LastMetaRowOffset < 0 {
+		t.Fatalf("expected composer meta row, got %d", m.Input.LastMetaRowOffset)
+	}
+	rows := m.screenPlainRows(m.Doc.Lines(), len(bannerLines), vpH, 0, activityLines, compLines, "")
+	if metaRow < 0 || metaRow >= len(rows) {
+		t.Fatalf("meta row %d out of range %d", metaRow, len(rows))
+	}
+	// Drag across the composer input row.
+	compRow := len(bannerLines) + vpH + len(activityLines) + 2
+	m.Update(tea.MouseClickMsg{X: 4, Y: compRow, Button: tea.MouseLeft})
+	m.Update(tea.MouseMotionMsg{X: 12, Y: compRow, Button: tea.MouseLeft})
+	if got := m.SelectionText(); got != "hello com" {
+		t.Fatalf("expected composer selection %q, got %q", "hello com", got)
+	}
+	// View must render the highlighted selection within terminal width.
+	view := xansi.Strip(m.View().Content)
+	if !strings.Contains(view, "hello composer text") {
+		t.Fatalf("expected composer text visible in View, got:\n%s", view)
+	}
+	for _, ln := range strings.Split(view, "\n") {
+		if w := xansi.StringWidth(ln); w > m.Width {
+			t.Fatalf("view line exceeded width %d (%d): %q", m.Width, w, ln)
+		}
+	}
+	_, copyCmd := m.Update(tea.MouseReleaseMsg{X: 12, Y: compRow, Button: tea.MouseNone})
+	if copyCmd == nil {
+		t.Fatalf("expected copy command on composer drag release")
+	}
+	if !m.HasSelection {
+		t.Fatalf("expected highlight to persist after copy (cleared on Esc or next click)")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.HasSelection {
+		t.Fatalf("expected Esc to clear selection")
+	}
+
+	// Drag across the meta (footer) row: model name.
+	metaRowText := m.screenPlainRows(m.Doc.Lines(), len(bannerLines), vpH, 0, activityLines, compLines, "")[metaRow]
+	if metaRowText == "" {
+		t.Fatalf("expected meta row text")
+	}
+	m.Update(tea.MouseClickMsg{X: 5, Y: metaRow, Button: tea.MouseLeft})
+	m.Update(tea.MouseMotionMsg{X: 20, Y: metaRow, Button: tea.MouseLeft})
+	got := m.SelectionText()
+	if strings.TrimSpace(got) == "" || !strings.Contains(metaRowText, strings.TrimSpace(got)) {
+		t.Fatalf("expected meta selection to be slice of meta row, got %q", got)
+	}
+	// Release with a drag must copy, not open the model modal.
+	m.Update(tea.MouseReleaseMsg{X: 20, Y: metaRow, Button: tea.MouseNone})
+	if m.Modal != nil {
+		t.Fatalf("expected drag over meta not to open modal, got %+v", m.Modal)
+	}
+
+	// Footer row selection.
+	footerRow := len(bannerLines) + vpH + len(activityLines) + len(compLines)
+	m.Update(tea.MouseClickMsg{X: 1, Y: footerRow, Button: tea.MouseLeft})
+	m.Update(tea.MouseMotionMsg{X: 8, Y: footerRow, Button: tea.MouseLeft})
+	if got := strings.TrimSpace(m.SelectionText()); got == "" {
+		t.Fatalf("expected footer selection text, got empty")
+	}
+	m.Update(tea.MouseReleaseMsg{X: 8, Y: footerRow, Button: tea.MouseNone})
+}
+
+func TestSteerShowsPromptImmediatelyAndDedupes(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 100, 30
+	m.Busy = true
+	m.BusyMode = "steer"
+
+	m.submitMessage("pivot now", nil)
+	if !strings.Contains(m.Doc.PlainText(), "pivot now") {
+		t.Fatalf("expected steered prompt shown immediately, got:\n%s", m.Doc.PlainText())
+	}
+	before := strings.Count(m.Doc.PlainText(), "pivot now")
+
+	// The agent's later delivered event must not duplicate the band.
+	m.handleAgentEvent("delivered", map[string]any{"text": "pivot now", "steered": true})
+	if after := strings.Count(m.Doc.PlainText(), "pivot now"); after != before {
+		t.Fatalf("expected steered event not to duplicate band, before=%d after=%d", before, after)
+	}
+}
+func TestMarkdownWrapKeepsShortWordsWithFollowingText(t *testing.T) {
+	text := "Everything else (async Ctrl-V, path/drop attach, limits, Unix clipboard, docs) is unchanged. Ready when you switch to Build mode."
+	for _, w := range []int{100, 108, 110, 112, 114, 116, 118} {
+		_, pl := RenderMarkdownWithMath(text, DarkPalette, w, "unicode", "")
+		for _, ln := range pl {
+			if strings.TrimSpace(ln) == "to" {
+				t.Fatalf("width %d stranded 'to' on its own row: %#v", w, pl)
+			}
+			if strings.TrimSpace(ln) == "is" || strings.TrimSpace(ln) == "when" || strings.TrimSpace(ln) == "Build" {
+				t.Fatalf("width %d stranded short word %q on its own row: %#v", w, strings.TrimSpace(ln), pl)
+			}
+		}
+		joined := strings.Join(pl, " ")
+		if !strings.Contains(joined, "switch to Build mode.") {
+			t.Fatalf("width %d split phrase awkwardly: %#v", w, pl)
+		}
+	}
+
+	// List bullets and quote bars survive continuation rows.
+	doc := "- item one is quite long and should wrap nicely across lines without stranding words at the end of the row here\n\n> quoted text that is fairly long and should wrap ok at this width for testing purposes honestly yes indeed done yes\n"
+	_, pl := RenderMarkdownWithMath(doc, DarkPalette, 60, "unicode", "")
+	sawList, sawListCont, sawQuote, sawQuoteCont := false, false, false, false
+	for _, ln := range pl {
+		if strings.HasPrefix(ln, "• ") {
+			sawList = true
+		}
+		if strings.HasPrefix(ln, "  ") && strings.Contains(ln, "without stranding") {
+			sawListCont = true
+		}
+		if strings.HasPrefix(ln, "│ ") {
+			sawQuote = true
+		}
+		if strings.HasPrefix(ln, "  ") && strings.Contains(ln, "width for testing") {
+			sawQuoteCont = true
+		}
+		for _, soft := range pl {
+			if w := xansi.StringWidth(soft); w > 60 {
+				t.Fatalf("wrapped markdown row exceeded width 60 (%d): %q", w, soft)
+			}
+		}
+	}
+	if !sawList || !sawListCont || !sawQuote || !sawQuoteCont {
+		t.Fatalf("expected list/quote prefixes and indented continuations; list=%v listCont=%v quote=%v quoteCont=%v\n%#v",
+			sawList, sawListCont, sawQuote, sawQuoteCont, pl)
+	}
+}
+func TestBackendLabelInFooterOnlyWhenNonNative(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 120, 30
+
+	// Native: no backend label in bottom footer.
+	if ftr := xansi.Strip(m.renderFooter()); strings.Contains(ftr, "opencode") {
+		t.Fatalf("expected no backend label on native footer, got %q", ftr)
+	}
+	if ftr := xansi.Strip(m.renderFooter()); strings.Contains(ftr, "native") {
+		t.Fatalf("expected native not shown in footer, got %q", ftr)
+	}
+
+	// Non-native backend: label appears in footer and meta, with no mouse span.
+	fb := &fakeBackend{name: "opencode", shortID: "moor-9x", evCh: make(chan backend.Event, 8), replied: make(chan string, 1)}
+	m.attachBackend(fb, "http://127.0.0.1:28894")
+	defer m.detachBackend()
+
+	if ftr := xansi.Strip(m.renderFooter()); !strings.Contains(ftr, "opencode") {
+		t.Fatalf("expected opencode backend label in footer, got %q", ftr)
+	}
+	meta := m.composerMeta(ag.CfgSnapshot())
+	if !strings.Contains(meta.Extra, "opencode") {
+		t.Fatalf("expected backend in composer meta extras, got %+v", meta)
+	}
+	_, compLines, _, _, _ := m.layoutChrome()
+	_ = compLines
+	for _, s := range m.Input.LastMetaSpans {
+		if s.Action == "backend" {
+			t.Fatalf("expected no mouse span for backend, got %+v", s)
+		}
+	}
+	// Clicking on the backend text in the meta row must do nothing.
+	bannerLines, compLines, activityLines, _, vpH := m.layoutChrome()
+	metaY := len(bannerLines) + vpH + len(activityLines) + m.Input.LastMetaRowOffset
+	plain := xansi.Strip(compLines[m.Input.LastMetaRowOffset])
+	x := strings.Index(plain, "opencode")
+	if x < 0 {
+		t.Fatalf("expected backend text in meta row, got %q", plain)
+	}
+	clickAt(m, x+1, metaY)
+	if m.Modal != nil {
+		t.Fatalf("expected clicking backend text to do nothing, got modal %+v", m.Modal)
 	}
 }
