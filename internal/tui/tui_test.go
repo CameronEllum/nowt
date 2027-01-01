@@ -1490,10 +1490,15 @@ func TestCtrlMAndCtrlEShortcuts(t *testing.T) {
 		t.Fatalf("expected Esc to close effort modal, got %+v", m.Modal)
 	}
 
-	// End still moves the cursor to end of line.
+	// End scrolls the conversation to the bottom (follow live output) rather than moving the composer cursor.
+	m.ScrollY = 0
+	m.Follow = false
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
-	if m.Input.Pos != len([]rune("hello world")) {
-		t.Fatalf("expected End to move cursor to end (%d), got %d", len([]rune("hello world")), m.Input.Pos)
+	if !m.Follow {
+		t.Fatalf("expected End to scroll the conversation to the end (follow), got Follow=false")
+	}
+	if m.Input.Pos != 0 {
+		t.Fatalf("expected End not to move the composer cursor, got pos=%d", m.Input.Pos)
 	}
 
 	// Ctrl+M opens the model modal, and confirming a model with multiple efforts chains into the effort modal.
