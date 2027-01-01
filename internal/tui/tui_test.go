@@ -2330,3 +2330,67 @@ func TestEmptyBracketedPasteTriggersClipboardImageOnWindows(t *testing.T) {
 		t.Fatalf("expected pasted text in composer, got %q", m.Input.Value())
 	}
 }
+func TestQueuePanelAboveComposer(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 120, 30
+
+	m.Busy = true
+	m.TurnStart = time.Now()
+	m.TurnCount = 1
+	m.queuePrompt("queued one", nil)
+	m.queuePrompt("queued two", nil)
+
+	bannerLines, compLines, activityLines, _, vpH := m.layoutChrome()
+	// Panel rows come first: header + 2 items, then the composer rule (----).
+	if len(m.queuePanelRows) != 3 {
+		t.Fatalf("expected 3 panel rows (header + 2), got %d: %v", len(m.queuePanelRows), m.queuePanelRows)
+	}
+	if !strings.Contains(xansi.Strip(compLines[0]), "Queued (2)") {
+		t.Fatalf("expected queued header as first composer block row, got %q", xansi.Strip(compLines[0]))
+	}
+	if !strings.Contains(xansi.Strip(compLines[1]), "queued one") || !strings.Contains(xansi.Strip(compLines[2]), "queued two") {
+		t.Fatalf("expected queued item rows, got %q / %q", xansi.Strip(compLines[1]), xansi.Strip(compLines[2]))
+	}
+	if !strings.Contains(xansi.Strip(compLines[3]), "───") {
+		t.Fatalf("expected composer rule after the panel, got %q", xansi.Strip(compLines[3]))
+	}
+	if got := len(m.QueuedPrompts); got != 2 {
+		t.Fatalf("expected 2 queued prompts, got %d", got)
+	}
+	_ = bannerLines
+	_ = activityLines
+	_ = vpH
+
+	// Clicking a queued item row opens the modal with the full message and actions.
+	panelY := len(bannerLines) + vpH + len(activityLines) + 1
+	clickAt(m, 8, panelY)
+	if m.Modal == nil || m.Modal.ID != "queue_item" {
+		t.Fatalf("expected queue item modal, got %+v", m.Modal)
+	}
+	if !strings.Contains(m.Modal.Subtitle, "queued one") {
+		t.Fatalf("expected full message in modal subtitle, got %q", m.Modal.Subtitle)
+	}
+	if len(m.Modal.Filtered) != 3 {
+		t.Fatalf("expected send/remove/close options, got %+v", m.Modal.Filtered)
+	}
+	m.Modal = nil
+
+	// sendQueuedNow removes the item and dispatches it.
+	m.Busy = false
+	cmd := func() tea.Cmd { m.sendQueuedNow(0); return nil }()
+	_ = cmd
+	if len(m.QueuedPrompts) != 1 || m.QueuedPrompts[0].Text != "queued two" {
+		t.Fatalf("expected only queued two left, got %+v", m.QueuedPrompts)
+	}
+	m.removeQueued(0)
+	if len(m.QueuedPrompts) != 0 {
+		t.Fatalf("expected queue emptied by remove, got %+v", m.QueuedPrompts)
+	}
+	if rows := m.renderQueuePanel(); rows != nil {
+		t.Fatalf("expected no panel rows when queue empty, got %v", rows)
+	}
+}

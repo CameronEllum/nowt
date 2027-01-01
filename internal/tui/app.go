@@ -182,6 +182,7 @@ type Model struct {
 	PlanMode          bool
 	SessionTitle      string
 	QueuedPrompts     []queuedPrompt
+	queuePanelRows     []string
 	BarKind       string
 	MaxLineWidth  int
 	ShowAllModels bool
@@ -1046,7 +1047,14 @@ func (m *Model) handleRowClick(screenY, x int) tea.Cmd {
 		return nil
 	}
 	compStartY := vpH + len(activityLines)
-	if m.Input.LastMetaRowOffset >= 0 && y == compStartY+m.Input.LastMetaRowOffset {
+	panelH := len(m.queuePanelRows)
+	if y >= compStartY && y < compStartY+panelH {
+		if idx, ok := m.queuePanelHit(y - compStartY); ok {
+			m.openQueueItemModal(idx)
+		}
+		return nil
+	}
+	if m.Input.LastMetaRowOffset >= 0 && y == compStartY+panelH+m.Input.LastMetaRowOffset {
 		switch m.Input.MetaActionAt(x) {
 		case "model":
 			if !m.Busy {
@@ -2712,6 +2720,11 @@ func (m *Model) layoutChrome() (bannerLines, compLines, activityLines []string, 
 			" " + StyleFGBold(p.Accent).Render("Search: ") + StyleFG(p.Text).Render(m.SearchQuery) + lipgloss.NewStyle().Reverse(true).Render(" ") + StyleFG(p.Dim).Render(matchNote),
 			StyleFG(p.Rule).Render(strings.Repeat("─", m.Width)),
 		}
+	}
+	// Queued-prompt panel sits above the composer rule (----) when queue mode is busy.
+	m.queuePanelRows = m.renderQueuePanel()
+	if len(m.queuePanelRows) > 0 {
+		compLines = append(append([]string(nil), m.queuePanelRows...), compLines...)
 	}
 	footerLine = m.renderFooter()
 	activityLines = m.renderActivity()
