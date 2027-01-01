@@ -336,12 +336,18 @@ type InputModel struct {
 	CompKind     string // "" | "slash" | "file"
 	LastMetaRowOffset int
 	LastMetaSpans     []MetaSpan
+	LastBodyRows      []composerRowRef
+	LastBodyRowOffset int
 	CompStartPos int    // rune index where @ or / token begins
 
 	HistSearchActive bool
 	HistSearchQuery  string
 	HistSearchHits   []string
 	HistSearchIdx    int
+
+	// Composer-local text selection (rune offsets; -1 = no selection).
+	SelAnchor int
+	SelFocus  int
 }
 
 func NewInputModel(cwd string, vi bool) *InputModel {
@@ -353,6 +359,8 @@ func NewInputModel(cwd string, vi bool) *InputModel {
 		ViEnabled:   vi,
 		ViMode:      mode,
 		History:     LoadProjectHistory(cwd),
+		SelAnchor:   -1,
+		SelFocus:    -1,
 	}
 }
 
@@ -366,6 +374,7 @@ func (m *InputModel) SetValue(s string) {
 	m.Pos = len(m.Runes)
 	m.Completions = nil
 	m.CompKind = ""
+	m.ClearSelection()
 }
 
 func (m *InputModel) Clear() {
@@ -382,6 +391,7 @@ func (m *InputModel) Clear() {
 	m.redo = nil
 	m.lastEditAt = time.Time{}
 	m.lastEditWasType = false
+	m.ClearSelection()
 }
 
 func (m *InputModel) snapshot() editSnapshot {
@@ -542,6 +552,7 @@ func (m *InputModel) AddImage(data []byte, mime, name string) (string, bool) {
 
 func (m *InputModel) insertRunes(ins []rune) {
 	// Never insert inside the middle of a token: snap out first.
+	m.ClearSelection()
 	m.snapOutOfToken(true)
 	next := make([]rune, 0, len(m.Runes)+len(ins))
 	next = append(next, m.Runes[:m.Pos]...)
@@ -913,11 +924,22 @@ func (m *InputModel) RenderLines(width int, p Palette, placeholder string, focus
 	return m.RenderLinesWithMeta(width, p, placeholder, focused, ComposerMeta{})
 }
 
+// composerRowRef records where one rendered composer body row sits in the composer's
+// text: the column where text begins (after the left bar/padding/prompt glyph) and the
+// rune range [start,end) it shows.
+type composerRowRef struct {
+	textCol int
+	start   int
+	end     int
+}
+
 // RenderLinesWithMeta renders the composer card with a blank spacer row and styled model attributes underneath.
 func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder string, focused bool, meta ComposerMeta) []string {
 	if width < 20 {
 		width = 20
 	}
+	m.LastBodyRows = m.LastBodyRows[:0]
+	m.LastBodyRowOffset = -1
 	isShell := m.IsShellInput()
 	barCol := p.Code
 	promptCol := p.Accent
@@ -939,6 +961,7 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 	glyphStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(promptCol)).Bold(true)
 	tokStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Code)).Bold(true)
 	cursorStyle := lipgloss.NewStyle().Background(lipgloss.Color(p.Text)).Foreground(bandBG)
+	selStyle := lipgloss.NewStyle().Background(lipgloss.Color(p.Accent)).Foreground(bandBG)
 	lhsBar := lipgloss.NewStyle().Foreground(lipgloss.Color(barCol)).Render("┃")
 
 	cardW := width - 2
@@ -1001,6 +1024,10 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 		runeOffset := 0
 		prefW := xansi.StringWidth(promptGlyph)
 		availW := maxInt(8, textContentW-prefW)
+		selA, selB, selOn := 0, 0, false
+		if a, b, ok := m.selectionRange(); ok {
+			selA, selB, selOn = a, b, true
+		}
 		for li, raw := range rawLines {
 			pref := ""
 			if li == 0 && promptGlyph != "" {
@@ -1009,13 +1036,18 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 				pref = bandStyle.Render(strings.Repeat(" ", prefW))
 			}
 			lineRunes := []rune(raw)
-			wrapped := wrapComposerLine(lineRunes, runeOffset, m.Pos, availW, focused, bandStyle, tokStyle, m.Tokens, cursorStyle)
+			wrapped, ranges := wrapComposerLine(lineRunes, runeOffset, m.Pos, availW, focused, bandStyle, tokStyle, m.Tokens, cursorStyle, selStyle, selA, selB)
 			for wi, wl := range wrapped {
 				rowPref := pref
 				if wi > 0 && prefW > 0 {
 					rowPref = bandStyle.Render(strings.Repeat(" ", prefW))
 				}
+				_ = selOn
+				textCol := len(leftMargin) + 1 + 2 + prefW // leftMargin + bar + "  " + prompt glyph
 				body = append(body, renderCardRow(rowPref, prefW, wl))
+				if wi < len(ranges) {
+					m.LastBodyRows = append(m.LastBodyRows, composerRowRef{textCol: textCol, start: ranges[wi].start, end: ranges[wi].end})
+				}
 			}
 			runeOffset += len(lineRunes) + 1
 		}
@@ -1071,6 +1103,7 @@ func (m *InputModel) RenderLinesWithMeta(width int, p Palette, placeholder strin
 	}
 
 	out = append(out, ruleRow, topRow)
+	m.LastBodyRowOffset = len(out)
 	out = append(out, body...)
 	m.LastMetaRowOffset = -1
 	m.LastMetaSpans = nil
@@ -1195,12 +1228,15 @@ func renderComposerMetaWithSpans(meta ComposerMeta, p Palette, bandBG lipgloss.C
 	return styled.String(), spans
 }
 
-func wrapComposerLine(runes []rune, lineStartPos, cursorPos, contentW int, focused bool, textStyle, tokStyle lipgloss.Style, tokens map[string]PlaceholderToken, cursorStyle lipgloss.Style) []string {
+// wrapComposerLine wraps one logical composer line (plus its text start offset) to rows.
+// It applies the composer-local selection highlight ([selA,selB), absolute rune offsets,
+// -1 when none) and returns each row's rune range.
+func wrapComposerLine(runes []rune, lineStartPos, cursorPos, contentW int, focused bool, textStyle, tokStyle lipgloss.Style, tokens map[string]PlaceholderToken, cursorStyle, selStyle lipgloss.Style, selA, selB int) ([]string, []composerRange) {
 	if len(runes) == 0 {
 		if focused && cursorPos == lineStartPos {
-			return []string{cursorStyle.Render(" ")}
+			return []string{cursorStyle.Render(" ")}, []composerRange{{lineStartPos, lineStartPos}}
 		}
-		return []string{""}
+		return []string{""}, []composerRange{{lineStartPos, lineStartPos}}
 	}
 	var tokenMask []bool
 	if len(tokens) > 0 {
@@ -1225,16 +1261,16 @@ func wrapComposerLine(runes []rune, lineStartPos, cursorPos, contentW int, focus
 		runNone = iota
 		runText
 		runToken
+		runSel
 	)
 
-	// Greedy word-aware wrap: record the rune indices where a new row starts. A row breaks
-	// after the last space that fits when there is one; otherwise the long word is hard-broken.
 	widthOf := func(r rune) int {
 		if r < 0x20 || r > 0x7e {
 			return uniseg.StringWidth(string(r))
 		}
 		return 1
 	}
+	// Greedy word-aware wrap: record rune indices where a new row starts.
 	breaks := map[int]bool{}
 	for i := 0; i < len(runes); {
 		w := 0
@@ -1264,51 +1300,72 @@ func wrapComposerLine(runes []rune, lineStartPos, cursorPos, contentW int, focus
 		breaks[next] = true
 		i = next
 	}
+	selOn := selA >= 0 && selB > selA
 
 	var rows []string
+	var ranges []composerRange
 	var cur strings.Builder
 	var runBuf strings.Builder
 	runKind := runNone
+	rowStart := 0
 	flushRun := func() {
 		if runBuf.Len() == 0 {
 			runKind = runNone
 			return
 		}
-		if runKind == runToken {
+		switch runKind {
+		case runToken:
 			cur.WriteString(tokStyle.Render(runBuf.String()))
-		} else {
+		case runSel:
+			cur.WriteString(selStyle.Render(runBuf.String()))
+		default:
 			cur.WriteString(textStyle.Render(runBuf.String()))
 		}
 		runBuf.Reset()
 		runKind = runNone
 	}
+	closeRow := func(endIdx int) {
+		flushRun()
+		rows = append(rows, cur.String())
+		ranges = append(ranges, composerRange{rowStart, endIdx})
+		cur.Reset()
+		rowStart = endIdx
+	}
 
 	for i, r := range runes {
 		if i > 0 && breaks[i] {
-			flushRun()
-			rows = append(rows, cur.String())
-			cur.Reset()
+			closeRow(i)
 		}
-		isCur := focused && (lineStartPos+i == cursorPos)
+		abs := lineStartPos + i
+		isCur := focused && abs == cursorPos
+		inSel := selOn && abs >= selA && abs < selB
 		if isCur {
 			flushRun()
 			cur.WriteString(cursorStyle.Render(string(r)))
-		} else {
-			wantKind := runText
-			if tokenMask != nil && tokenMask[i] {
-				wantKind = runToken
-			}
-			if runKind != runNone && runKind != wantKind {
-				flushRun()
-			}
-			runKind = wantKind
-			runBuf.WriteRune(r)
+			continue
 		}
+		wantKind := runText
+		switch {
+		case inSel:
+			wantKind = runSel
+		case tokenMask != nil && tokenMask[i]:
+			wantKind = runToken
+		}
+		if runKind != runNone && runKind != wantKind {
+			flushRun()
+		}
+		runKind = wantKind
+		runBuf.WriteRune(r)
 	}
-	flushRun()
 	if focused && cursorPos == lineStartPos+len(runes) {
+		flushRun()
 		cur.WriteString(cursorStyle.Render(" "))
 	}
+	flushRun()
 	rows = append(rows, cur.String())
-	return rows
+	ranges = append(ranges, composerRange{rowStart, len(runes) + 1})
+	return rows, ranges
 }
+
+// composerRange is a [start,end) rune range shown on one wrapped composer row.
+type composerRange struct{ start, end int }

@@ -1888,14 +1888,18 @@ func TestSelectionCoversComposerMetaAndFooter(t *testing.T) {
 	if metaRow < 0 || metaRow >= len(rows) {
 		t.Fatalf("meta row %d out of range %d", metaRow, len(rows))
 	}
-	// Drag across the composer input row.
-	compRow := len(bannerLines) + vpH + len(activityLines) + 2
+	// Drag across the composer input row: this selects composer text (composer-local
+	// selection), not the screen-wide transcript selection.
+	compRow := len(bannerLines) + vpH + len(activityLines) + m.Input.LastBodyRowOffset
 	m.Update(tea.MouseClickMsg{X: 4, Y: compRow, Button: tea.MouseLeft})
 	m.Update(tea.MouseMotionMsg{X: 12, Y: compRow, Button: tea.MouseLeft})
-	if got := m.SelectionText(); got != "hello com" {
-		t.Fatalf("expected composer selection %q, got %q", "hello com", got)
+	if got := m.Input.SelectionText(); got != "hello co" {
+		t.Fatalf("expected composer selection %q, got %q", "hello co", got)
 	}
-	// View must render the highlighted selection within terminal width.
+	if m.HasSelection {
+		t.Fatalf("expected composer drag not to set screen-wide selection")
+	}
+	// View must render the composer text, and the selection highlight must survive render.
 	view := xansi.Strip(m.View().Content)
 	if !strings.Contains(view, "hello composer text") {
 		t.Fatalf("expected composer text visible in View, got:\n%s", view)
@@ -1905,17 +1909,35 @@ func TestSelectionCoversComposerMetaAndFooter(t *testing.T) {
 			t.Fatalf("view line exceeded width %d (%d): %q", m.Width, w, ln)
 		}
 	}
-	_, copyCmd := m.Update(tea.MouseReleaseMsg{X: 12, Y: compRow, Button: tea.MouseNone})
+	_, _ = m.Update(tea.MouseReleaseMsg{X: 12, Y: compRow, Button: tea.MouseNone})
+	if !m.Input.HasTextSelection() || m.Input.SelectionText() != "hello co" {
+		t.Fatalf("expected composer selection to persist after drag release, got %q", m.Input.SelectionText())
+	}
+	// Ctrl+C copies the composer selection (keeps it).
+	_, copyCmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if copyCmd == nil {
-		t.Fatalf("expected copy command on composer drag release")
+		t.Fatalf("expected Ctrl+C to copy the composer selection")
 	}
-	if !m.HasSelection {
-		t.Fatalf("expected highlight to persist after copy (cleared on Esc or next click)")
+	if m.Input.SelectionText() != "hello co" {
+		t.Fatalf("expected Ctrl+C to keep the selection, got %q", m.Input.SelectionText())
 	}
+	// Ctrl+X cuts it from the composer.
+	m.Update(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	if m.Input.Value() != "mposer text" {
+		t.Fatalf("expected Ctrl+X to remove the selection, got %q", m.Input.Value())
+	}
+	if m.Input.HasTextSelection() {
+		t.Fatalf("expected selection cleared after cut")
+	}
+	// Esc clears a composer selection.
+	m.Input.SetValue("hello composer text")
+	m.Input.SetSelection(0, 5)
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.HasSelection {
-		t.Fatalf("expected Esc to clear selection")
+	if m.Input.HasTextSelection() {
+		t.Fatalf("expected Esc to clear composer selection")
 	}
+	m.Input.Clear()
+	m.Input.SetValue("hello composer text")
 
 	// Drag across the meta (footer) row: model name.
 	metaRowText := m.screenPlainRows(m.Doc.Lines(), len(bannerLines), vpH, 0, activityLines, compLines, "")[metaRow]

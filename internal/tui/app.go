@@ -201,6 +201,7 @@ type Model struct {
 	TurnRetryID  int
 
 	DragActive     bool
+	CompSelDrag    bool
 	HasSelection   bool
 	DragStartY     int
 	DragStartX     int
@@ -989,6 +990,16 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		if ev.Button != tea.MouseLeft || ev.Y < bannerLen {
 			return m, nil
 		}
+		// A drag inside the composer select its text (composer-local selection),
+		// not the screen-wide transcript selection.
+		if off, ok := m.composerRuneAt(ev.Y, ev.X); ok {
+			m.HasSelection = false
+			m.DragActive = true
+			m.CompSelDrag = true
+			m.Input.SelAnchor = off
+			m.Input.SelFocus = off
+			return m, nil
+		}
 		row := clampRow(ev.Y)
 		m.DragActive = true
 		m.HasSelection = true
@@ -998,10 +1009,27 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.DragEndX = ev.X
 	case tea.MouseMotionMsg:
 		if m.DragActive {
+			if m.CompSelDrag {
+				if off, ok := m.composerRuneAt(ev.Y, ev.X); ok {
+					m.Input.SelFocus = off
+				}
+				return m, nil
+			}
 			m.DragEndY = clampRow(ev.Y)
 			m.DragEndX = ev.X
 		}
 	case tea.MouseReleaseMsg:
+		if m.CompSelDrag {
+			m.CompSelDrag = false
+			m.DragActive = false
+			if off, ok := m.composerRuneAt(ev.Y, ev.X); ok {
+				m.Input.SelFocus = off
+			}
+			if !m.Input.HasTextSelection() {
+				m.Input.ClearSelection()
+			}
+			return m, nil
+		}
 		if m.DragActive {
 			m.DragActive = false
 			m.DragEndY = clampRow(ev.Y)
@@ -1432,6 +1460,13 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// Global shortcuts
 	switch key {
 	case "ctrl+c":
+		if m.Input.HasTextSelection() {
+			sel := m.Input.SelectionText()
+			return m, func() tea.Msg {
+				err := platform.CopyText(sel)
+				return copiedMsg{Chars: len([]rune(sel)), Err: err}
+			}
+		}
 		if m.HasSelection && !m.Busy {
 			sel := m.SelectionText()
 			m.HasSelection = false
@@ -1461,7 +1496,21 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.PendingCtrlC = now
 		return m, m.showToast("Ctrl-C again to exit", false, 1600*time.Millisecond)
 
+	case "ctrl+x":
+		if sel := m.Input.CutSelection(); sel != "" {
+			m.refreshInputCompletions()
+			return m, func() tea.Msg {
+				err := platform.CopyText(sel)
+				return copiedMsg{Chars: len([]rune(sel)), Err: err}
+			}
+		}
+		return m, nil
+
 	case "esc":
+		if m.Input.HasTextSelection() {
+			m.Input.ClearSelection()
+			return m, nil
+		}
 		if m.HasSelection {
 			m.HasSelection = false
 			return m, nil
