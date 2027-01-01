@@ -230,6 +230,10 @@ type Model struct {
 	footerCWDEnd      int
 	footerSessStart   int
 	footerSessEnd     int
+	footerCmdStart    int
+	footerCmdEnd      int
+	footerHelpStart   int
+	footerHelpEnd     int
 	openDirFunc       func(dir string) error
 	soundPlayer       func(ok bool, volume int, style string)
 	lastTermState     xansi.ProgramState
@@ -1103,6 +1107,13 @@ func (m *Model) handleRowClick(screenY, x int) tea.Cmd {
 		}
 		if m.CWD != "" && x >= m.footerCWDStart && x < m.footerCWDEnd {
 			return m.openDirInExplorer(m.CWD)
+		}
+		if m.footerCmdEnd > m.footerCmdStart && x >= m.footerCmdStart && x < m.footerCmdEnd {
+			return m.openCommandPalette()
+		}
+		if m.footerHelpEnd > m.footerHelpStart && x >= m.footerHelpStart && x < m.footerHelpEnd {
+			m.Modal = NewHelpModal()
+			return nil
 		}
 	}
 	return nil
@@ -2722,9 +2733,27 @@ func (m *Model) renderFooter() string {
 		}
 	}
 
-	right := backendPart + StyleFG(p.Dim).Render(ctxPart+"  ") + StyleFG(p.Text).Render("ctrl+p") + StyleFG(p.Dim).Render(" commands · ") + StyleFG(p.Text).Render("?") + StyleFG(p.Dim).Render(" help ")
+	// Footer right-hand hints: "ctrl+p commands · ? help". Each hint is clickable; record
+	// its screen span relative to the right-aligned block (m.Width - rw).
+	cmdKey := "ctrl+p"
+	cmdLabel := " commands"
+	helpKey := "?"
+	helpLabel := " help "
+	right := backendPart + StyleFG(p.Dim).Render(ctxPart+"  ") +
+		StyleFG(p.Text).Render(cmdKey) + StyleFG(p.Dim).Render(cmdLabel+" · ") +
+		StyleFG(p.Text).Render(helpKey) + StyleFG(p.Dim).Render(helpLabel)
 
 	rw := lipgloss.Width(right)
+	m.footerCmdStart, m.footerCmdEnd, m.footerHelpStart, m.footerHelpEnd = 0, 0, 0, 0
+	if rightStart := m.Width - rw; rightStart >= 0 {
+		prefix := lipgloss.Width(backendPart) + lipgloss.Width(ctxPart) + 2 // ctxPart + "  "
+		cmdStart := rightStart + prefix
+		m.footerCmdStart = cmdStart
+		m.footerCmdEnd = cmdStart + len(cmdKey) + len(cmdLabel)
+		helpStart := m.footerCmdEnd + 3 // " · "
+		m.footerHelpStart = helpStart
+		m.footerHelpEnd = helpStart + len(helpKey) + len(helpLabel) - 1 // drop trailing space
+	}
 	cwdLabel := m.CWD
 	if m.gitBranch != "" {
 		cwdLabel += ":" + m.gitBranch

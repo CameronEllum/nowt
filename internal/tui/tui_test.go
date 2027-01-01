@@ -1651,10 +1651,21 @@ func TestClickFooterDirectoryOpensExplorer(t *testing.T) {
 		t.Fatalf("expected non-empty footer CWD click bounds, got [%d, %d)", m.footerCWDStart, m.footerCWDEnd)
 	}
 
-	// Clicking outside the CWD text does not trigger open.
-	clickAt(m, m.Width-2, m.Height-1)
-	if opened != "" {
-		t.Fatalf("expected click outside CWD not to open folder, got %q", opened)
+	// Clicking a footer column that is not a clickable span does not trigger open.
+	blankX := -1
+	for x := m.footerCWDEnd; x < m.footerCmdStart; x++ {
+		if m.footerSessEnd > m.footerSessStart && x >= m.footerSessStart && x < m.footerSessEnd {
+			continue
+		}
+		blankX = x
+		break
+	}
+	if blankX < 0 {
+		t.Fatalf("expected a blank footer column to click")
+	}
+	clickAt(m, blankX, m.Height-1)
+	if opened != "" || m.Modal != nil {
+		t.Fatalf("expected click on blank footer column to do nothing, opened=%q modal=%v", opened, m.Modal)
 	}
 
 	// Clicking on the CWD text triggers openDirFunc with m.CWD.
@@ -1664,6 +1675,39 @@ func TestClickFooterDirectoryOpensExplorer(t *testing.T) {
 	}
 }
 
+func TestClickFooterCommandsAndHelpSpans(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 120, 30
+
+	footer := xansi.Strip(m.renderFooter())
+	// The recorded spans are screen cells, so cut by width (the CWD ellipsis is multi-byte).
+	cmdSpan := xansi.Cut(footer, m.footerCmdStart, m.footerCmdEnd)
+	if !strings.Contains(cmdSpan, "ctrl+p commands") {
+		t.Fatalf("expected ctrl+p commands span, got %q from footer %q", cmdSpan, footer)
+	}
+	helpSpan := xansi.Cut(footer, m.footerHelpStart, m.footerHelpEnd)
+	// The help span covers the whole "? help" hint (minus the trailing pad column).
+	if strings.TrimSpace(helpSpan) != "? help" {
+		t.Fatalf("expected ? help span, got %q from footer %q", helpSpan, footer)
+	}
+
+	// Clicking ctrl+p in the footer opens the commands dialog.
+	clickAt(m, m.footerCmdStart+2, m.Height-1)
+	if m.Modal == nil || m.Modal.ID != "palette" {
+		t.Fatalf("expected command palette from footer ctrl+p click, got %v", m.Modal)
+	}
+	m.Modal = nil
+
+	// Clicking ? in the footer opens the help dialog.
+	clickAt(m, m.footerHelpStart+1, m.Height-1)
+	if m.Modal == nil || m.Modal.ID != "help" {
+		t.Fatalf("expected help dialog from footer ? click, got %+v", m.Modal)
+	}
+}
 func TestClickComposerMetaActions(t *testing.T) {
 	t.Setenv("NOWT_HOME", t.TempDir())
 	ag := fhruntime.NewAgent(t.TempDir())
