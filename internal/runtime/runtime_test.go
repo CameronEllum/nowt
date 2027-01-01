@@ -151,6 +151,78 @@ func TestAgentHeadlessLoopAndTraceVerification(t *testing.T) {
 	}
 }
 
+func TestSubmitWithPrefixKeepsJournalRaw(t *testing.T) {
+	var calls atomic.Int32
+	var firstBody atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		if calls.Load() == 1 {
+			firstBody.Store(string(body))
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		bItem, _ := json.Marshal(map[string]any{
+			"type":         "response.output_item.done",
+			"output_index": 0,
+			"item": map[string]any{
+				"type":    "message",
+				"role":    "assistant",
+				"content": []any{map[string]any{"type": "output_text", "text": "ok"}},
+			},
+		})
+		bDone, _ := json.Marshal(map[string]any{
+			"type": "response.completed",
+			"response": map[string]any{
+				"status": "completed",
+				"model":  "gpt-6.1-sol",
+				"usage":  map[string]any{"input_tokens": 10, "output_tokens": 1},
+			},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\n", bItem, bDone)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	home := t.TempDir()
+	t.Setenv("NOWT_HOME", home)
+	t.Setenv("TEST_KEY", "sk-test")
+	sessDir := filepath.Join(home, "sessions", "prefix-sess")
+	workDir := t.TempDir()
+	_ = os.MkdirAll(sessDir, 0o700)
+	cfg := DefaultConfig()
+	cfg["api_base"] = srv.URL
+	cfg["api_key_env"] = "TEST_KEY"
+	cfg["workdir"] = workDir
+	cfgBytes, _ := json.Marshal(cfg)
+	_ = os.WriteFile(filepath.Join(sessDir, "config.json"), cfgBytes, 0o600)
+
+	ag := NewAgent(sessDir)
+	ag.LogToStderr = false
+	if _, err := ag.Start(); err != nil {
+		t.Fatalf("agent.Start: %v", err)
+	}
+
+	prefix := "<context>\n<environment>\ncwd: X\n</environment>\n</context>\n\n"
+	if _, _, err := ag.SubmitWithPrefix(context.Background(), prefix, "hello there", nil, true, nil); err != nil {
+		t.Fatalf("SubmitWithPrefix failed: %v", err)
+	}
+	// Model must see the prefix in the very first request (JSON escapes "<" as \u003c).
+	body, _ := firstBody.Load().(string)
+	if !strings.Contains(body, `\u003ccontext\u003e`) || !strings.Contains(body, "hello there") {
+		t.Fatalf("expected prefix + prompt in provider request, got %.300s", body)
+	}
+	// Journal must record the raw prompt, never the block.
+	journal, _ := os.ReadFile(filepath.Join(sessDir, "log", "journal.jsonl"))
+	if strings.Contains(string(journal), "<context>") {
+		t.Fatalf("journal leaked context block:\n%s", string(journal))
+	}
+	if !strings.Contains(string(journal), "hello there") {
+		t.Fatalf("journal missing raw prompt:\n%s", string(journal))
+	}
+}
 func TestTranscriptRollbackOn400EditRejection(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -656,6 +656,17 @@ func (a *Agent) finish(status, summary string) {
 
 // Submit sends a user message in an interactive session and runs one turn.
 func (a *Agent) Submit(ctx context.Context, text string, images []map[string]any, clearCancel bool, onCancel func()) (string, string, error) {
+	return a.submit(ctx, "", text, images, clearCancel, onCancel)
+}
+
+// SubmitWithPrefix behaves like Submit but prepends prefix to the text the model
+// sees (the first-message <context> block) while the journal still records the raw
+// prompt, so replaying the session does not redraw the block as a user message.
+func (a *Agent) SubmitWithPrefix(ctx context.Context, prefix, text string, images []map[string]any, clearCancel bool, onCancel func()) (string, string, error) {
+	return a.submit(ctx, prefix, text, images, clearCancel, onCancel)
+}
+
+func (a *Agent) submit(ctx context.Context, prefix, text string, images []map[string]any, clearCancel bool, onCancel func()) (string, string, error) {
 	if err := a.acquireSessionLock(); err != nil {
 		return "error", err.Error(), err
 	}
@@ -676,7 +687,11 @@ func (a *Agent) Submit(ctx context.Context, text string, images []map[string]any
 	a.LoadTranscriptIfEdited("between turns")
 	a.flushNotes()
 
-	parts := []map[string]any{{"type": "input_text", "text": text}}
+	modelText := text
+	if prefix != "" {
+		modelText = prefix + text
+	}
+	parts := []map[string]any{{"type": "input_text", "text": modelText}}
 	parts = append(parts, images...)
 	a.Items = append(a.Items, a.Provider.UserMessage(parts))
 	a.Journal("user", map[string]any{"text": text, "images": len(images)})

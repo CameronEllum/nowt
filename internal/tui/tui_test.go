@@ -2397,6 +2397,51 @@ func TestEmptyBracketedPasteTriggersClipboardImageOnWindows(t *testing.T) {
 		t.Fatalf("expected pasted text in composer, got %q", m.Input.Value())
 	}
 }
+func TestTUIContextPrefixOnFirstNativeTurn(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	work := t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, "AGENTS.md"), []byte("# Project rules\n\nAlways run the tests."), 0o600); err != nil {
+		t.Fatalf("write AGENTS.md: %v", err)
+	}
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), work, ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 120, 30
+
+	// A fresh trusted session injects the block exactly once.
+	m.ctxPending = true
+	ag.Cfg["project_instructions"] = true
+	first := m.takeContextPrefix()
+	if !strings.Contains(first, "<context>") || !strings.Contains(first, "<environment>") {
+		t.Fatalf("expected <context> block on the first turn, got %q", truncateLabel(first, 80))
+	}
+	if !strings.Contains(first, "Always run the tests") {
+		t.Fatalf("expected trusted AGENTS.md inside the block, got:\n%s", first)
+	}
+	if strings.Contains(first, "mcp_servers") && !strings.Contains(first, "</context>") {
+		t.Fatalf("block not terminated: %q", first)
+	}
+	if second := m.takeContextPrefix(); second != "" {
+		t.Fatalf("expected no prefix on the second turn, got %q", second)
+	}
+
+	// Untrusted workspaces omit project instructions but keep the environment block.
+	m.ctxPending = true
+	ag.Cfg["project_instructions"] = false
+	untrusted := m.takeContextPrefix()
+	if !strings.Contains(untrusted, "<context>") {
+		t.Fatalf("expected environment-only block when untrusted, got %q", untrusted)
+	}
+	if strings.Contains(untrusted, "Always run the tests") || strings.Contains(untrusted, "<project_instructions") {
+		t.Fatalf("untrusted block must not include project instructions, got:\n%s", untrusted)
+	}
+
+	// The flag is armed only for an empty transcript.
+	if m.ctxPending {
+		t.Fatalf("expected ctxPending cleared after injecting")
+	}
+}
 func TestQueuePanelAboveComposer(t *testing.T) {
 	t.Setenv("NOWT_HOME", t.TempDir())
 	ag := fhruntime.NewAgent(t.TempDir())

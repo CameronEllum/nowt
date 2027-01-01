@@ -263,7 +263,7 @@ See **Backends** in [`internal/backend/backend.go`](internal/backend/backend.go)
 
 ## Instructions, Skills, Custom Commands & MCP
 
-On first launch in a directory, Nowt prompts once to trust the workspace (`Y/n`). When trusted, project instructions, project skills, and project commands are loaded:
+On first launch in a directory, Nowt prompts once to trust the workspace (`Y/n`). When trusted, project instructions, project skills, and project commands are loaded. The block below is prepended to the **first message of a fresh session** as `<context>` in every native path (interactive TUI, headless, control server, ACP); resumed sessions do not repeat it, and in OpenCode backend mode the server does its own discovery from the session directory:
 
 - **`AGENTS.md` (with `CLAUDE.md` fallback):** Loads `~/.nowt/AGENTS.md` globally, plus every directory from the git root down to `cwd`.
 - **Skills (`SKILL.md`):** Discovered in:

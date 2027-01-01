@@ -72,8 +72,10 @@ cannot overwrite a running binary).
   `SupportsQueue`, `SupportsDiff`. The TUI checks `m.backendCaps()` before offering `/undo`, rewind,
   `/context` and plan mode; a backend that lacks a capability gets a notice, not a silent failure.
 - **Context only on the first message of a session.** `session.ContextBlock` is prepended to the first
-  user message by the headless, controller and ACP paths (and should be by the TUI on a fresh session);
-  resumed sessions do not repeat it.
+  user message by the headless, controller, ACP and TUI (`Model.takeContextPrefix` on `ctxPending`) paths;
+  resumed sessions do not repeat it. The TUI passes it via `Agent.SubmitWithPrefix` so the journal and
+  transcript keep the raw prompt and the block never replays as a user band. The OpenCode backend gets
+  the raw prompt only: the server owns its own instruction/skill discovery.
 - **Mouse: click actions fire on release**, not press, so a drag over clickable text selects and
   copies instead. Selection covers the transcript, activity line, composer edit box, meta row and
   bottom footer.

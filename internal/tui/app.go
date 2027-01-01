@@ -239,6 +239,7 @@ type Model struct {
 	lastTermState     xansi.ProgramState
 	tuiLock           *platform.FileLock
 	titleRequested    bool
+	ctxPending        bool
 }
 
 func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
@@ -295,6 +296,7 @@ func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
 		MaxLineWidth:      maxLineW,
 		lastTermState:     tea.ProgramStateIdle,
 	}
+	m.ctxPending = len(ag.Items) == 0
 	m.syncDocWidths(false)
 	m.Doc.CommandLevel = cmdLvl
 	m.Doc.ExpandAll = cmdLvl == CommandsExpanded
@@ -2081,6 +2083,17 @@ func imagePartsFromWire(dataParts []map[string]any) []backend.ImagePart {
 	return out
 }
 
+// takeContextPrefix returns the <context> block for the first native turn of a fresh
+// session (environment, AGENTS.md, skills, MCP note, the block headless, controller
+// and ACP prepend) and clears the pending flag. It returns "" thereafter.
+func (m *Model) takeContextPrefix() string {
+	if !m.ctxPending {
+		return ""
+	}
+	m.ctxPending = false
+	trusted := m.Agent.Cfg["project_instructions"] != false
+	return session.ContextBlock(m.CWD, trusted, nil, m.Agent.Shell)
+}
 func (m *Model) startTurn(text string, dataParts []map[string]any) tea.Cmd {
 	if m.Backend != nil {
 		m.Busy = true
@@ -2116,11 +2129,12 @@ func (m *Model) startTurn(text string, dataParts []map[string]any) tea.Cmd {
 	m.Doc.AppendUserBand(text, m.TurnCount)
 	m.followBottom()
 
+	prefix := m.takeContextPrefix()
 	cmds := []tea.Cmd{
 		m.scheduleTick(),
 		func() tea.Msg {
 			start := time.Now()
-			status, summary, err := m.Agent.Submit(context.Background(), text, dataParts, true, nil)
+			status, summary, err := m.Agent.SubmitWithPrefix(context.Background(), prefix, text, dataParts, true, nil)
 			return turnDoneMsg{
 				Status:  status,
 				Summary: summary,
