@@ -2416,3 +2416,54 @@ func TestQueuePanelAboveComposer(t *testing.T) {
 		t.Fatalf("expected no panel rows when queue empty, got %v", rows)
 	}
 }
+func TestMetaClicksWorkWhileBusyAndWithJitter(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.Cfg["model"] = "gpt-5.4"
+	ag.Cfg["provider"] = fhruntime.ProviderResponses
+	ag.Cfg["reasoning_effort"] = "high"
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 120, 30
+
+	bannerLines, _, activityLines, _, vpH := m.layoutChrome()
+	metaY := len(bannerLines) + vpH + len(activityLines) + m.Input.LastMetaRowOffset
+	spanX := func(action string) int {
+		for _, s := range m.Input.LastMetaSpans {
+			if s.Action == action {
+				return s.Start
+			}
+		}
+		t.Fatalf("missing meta span %q in %+v", action, m.Input.LastMetaSpans)
+		return -1
+	}
+
+	// While the model is busy, clicking model/effort still opens their modal.
+	m.Busy = true
+	clickAt(m, spanX("model"), metaY)
+	if m.Modal == nil || m.Modal.ID != "model" {
+		t.Fatalf("expected model modal while busy, got %+v", m.Modal)
+	}
+	m.Modal = nil
+	clickAt(m, spanX("effort"), metaY)
+	if m.Modal == nil || m.Modal.ID != "effort" {
+		t.Fatalf("expected effort modal while busy, got %+v", m.Modal)
+	}
+	m.Modal = nil
+
+	// Clicking queue/steer toggles busy mode (works while busy and idle).
+	before := m.BusyMode
+	clickAt(m, spanX("busy"), metaY)
+	if m.BusyMode == before {
+		t.Fatalf("expected busy toggle on click, still %q", m.BusyMode)
+	}
+
+	// One column of mouse jitter between press and release still counts as a click.
+	x := spanX("model")
+	m.Update(tea.MouseClickMsg{X: x, Y: metaY, Button: tea.MouseLeft})
+	_, _ = m.Update(tea.MouseReleaseMsg{X: x + 1, Y: metaY, Button: tea.MouseNone})
+	if m.Modal == nil || m.Modal.ID != "model" {
+		t.Fatalf("expected jittered click on model to open modal, got %+v", m.Modal)
+	}
+}

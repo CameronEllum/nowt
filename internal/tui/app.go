@@ -1034,7 +1034,9 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.DragActive = false
 			m.DragEndY = clampRow(ev.Y)
 			m.DragEndX = ev.X
-			if m.DragStartY == m.DragEndY && m.DragStartX == m.DragEndX {
+			// A click is a press+release without a drag: allow one column of mouse jitter
+			// (small hand movements during a click must not swallow clickable UI actions).
+			if m.DragStartY == m.DragEndY && absInt(m.DragStartX-m.DragEndX) <= 1 {
 				m.HasSelection = false
 				return m, m.handleRowClick(m.DragStartY, m.DragStartX)
 			}
@@ -1085,13 +1087,9 @@ func (m *Model) handleRowClick(screenY, x int) tea.Cmd {
 	if m.Input.LastMetaRowOffset >= 0 && y == compStartY+panelH+m.Input.LastMetaRowOffset {
 		switch m.Input.MetaActionAt(x) {
 		case "model":
-			if !m.Busy {
-				return m.openModelModal()
-			}
+			return m.openModelModal()
 		case "effort":
-			if !m.Busy {
-				return m.openEffortModal()
-			}
+			return m.openEffortModal()
 		case "busy":
 			return m.toggleBusyMode()
 		}
@@ -2980,6 +2978,13 @@ func (m *Model) docWidth() int {
 		return m.MaxLineWidth
 	}
 	return w
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func maxInt(a, b int) int {
