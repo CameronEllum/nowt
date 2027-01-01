@@ -2367,18 +2367,28 @@ func TestQueuePanelAboveComposer(t *testing.T) {
 	m.queuePrompt("queued two", nil)
 
 	bannerLines, compLines, activityLines, _, vpH := m.layoutChrome()
-	// Panel rows come first: header + 2 items, then the composer rule (----).
-	if len(m.queuePanelRows) != 3 {
-		t.Fatalf("expected 3 panel rows (header + 2), got %d: %v", len(m.queuePanelRows), m.queuePanelRows)
+	// Panel is a Band card: top pad, header, 2 items, bottom edge, then the composer rule.
+	if len(m.queuePanelRows) != 5 {
+		t.Fatalf("expected 5 panel rows (pad, header, 2 items, edge), got %d: %v", len(m.queuePanelRows), m.queuePanelRows)
 	}
-	if !strings.Contains(xansi.Strip(compLines[0]), "Queued (2)") {
-		t.Fatalf("expected queued header as first composer block row, got %q", xansi.Strip(compLines[0]))
+	plainRows := make([]string, len(m.queuePanelRows))
+	for i, r := range m.queuePanelRows {
+		plainRows[i] = xansi.Strip(r)
 	}
-	if !strings.Contains(xansi.Strip(compLines[1]), "queued one") || !strings.Contains(xansi.Strip(compLines[2]), "queued two") {
-		t.Fatalf("expected queued item rows, got %q / %q", xansi.Strip(compLines[1]), xansi.Strip(compLines[2]))
+	if !strings.Contains(plainRows[1], "Queued (2)") || !strings.HasPrefix(plainRows[1], " ┃") {
+		t.Fatalf("expected bordered queued header row, got %q", plainRows[1])
 	}
-	if !strings.Contains(xansi.Strip(compLines[3]), "───") {
-		t.Fatalf("expected composer rule after the panel, got %q", xansi.Strip(compLines[3]))
+	if !strings.Contains(plainRows[2], "queued one") || !strings.Contains(plainRows[3], "queued two") {
+		t.Fatalf("expected queued item rows, got %q / %q", plainRows[2], plainRows[3])
+	}
+	if !strings.HasPrefix(plainRows[4], " ╹") {
+		t.Fatalf("expected bottom edge row for the panel, got %q", plainRows[4])
+	}
+	if !strings.Contains(xansi.Strip(compLines[5]), "───") {
+		t.Fatalf("expected composer rule after the panel, got %q", xansi.Strip(compLines[5]))
+	}
+	if w := xansi.StringWidth(m.queuePanelRows[1]); w != m.Width-1 {
+		t.Fatalf("expected panel card width %d, got %d", m.Width-1, w)
 	}
 	if got := len(m.QueuedPrompts); got != 2 {
 		t.Fatalf("expected 2 queued prompts, got %d", got)
@@ -2388,7 +2398,7 @@ func TestQueuePanelAboveComposer(t *testing.T) {
 	_ = vpH
 
 	// Clicking a queued item row opens the modal with the full message and actions.
-	panelY := len(bannerLines) + vpH + len(activityLines) + 1
+	panelY := len(bannerLines) + vpH + len(activityLines) + 2
 	clickAt(m, 8, panelY)
 	if m.Modal == nil || m.Modal.ID != "queue_item" {
 		t.Fatalf("expected queue item modal, got %+v", m.Modal)
@@ -2551,8 +2561,15 @@ func TestQueuePanelShowsFullPromptWrapped(t *testing.T) {
 			t.Fatalf("panel row exceeded width %d (%d): %q", m.Width, w, r)
 		}
 	}
-	// Continuation rows still map to the prompt item for clicks.
-	if _, ok := m.queuePanelHit(len(rows) - 1); !ok {
-		t.Fatalf("expected last continuation row to map to a queued item")
+	// Continuation rows still map to the prompt item for clicks (bottom edge does not).
+	lastText := len(rows) - 2
+	if idx, ok := m.queuePanelHit(lastText); !ok || idx != 0 {
+		t.Fatalf("expected last text row to map to queued item 0, got idx=%d ok=%v", idx, ok)
+	}
+	if _, ok := m.queuePanelHit(len(rows) - 1); ok {
+		t.Fatalf("expected bottom edge row not to map to an item")
+	}
+	if w := xansi.StringWidth(rows[len(rows)-1]); w != m.Width-1 {
+		t.Fatalf("expected panel bottom edge width %d, got %d", m.Width-1, w)
 	}
 }

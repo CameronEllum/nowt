@@ -2142,7 +2142,8 @@ func (m *Model) startTurn(text string, dataParts []map[string]any) tea.Cmd {
 func (m *Model) queuePrompt(text string, dataParts []map[string]any) tea.Cmd {
 	m.QueuedPrompts = append(m.QueuedPrompts, queuedPrompt{Text: text, Images: dataParts})
 	m.followBottom()
-	return m.showToast(fmt.Sprintf("Queued (%d): %s", len(m.QueuedPrompts), truncateLabel(text, 36)), true, 2*time.Second)
+	// The queued panel above the composer already shows the message; no toast needed.
+	return nil
 }
 
 // consumePendingSteer removes text from the locally-displayed steered queue and

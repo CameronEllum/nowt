@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	lipgloss "github.com/charmbracelet/lipgloss"
 	xansi "github.com/charmbracelet/x/ansi"
 )
 
@@ -12,9 +13,12 @@ import (
 // with the full message and options to send it immediately or remove it.
 
 // renderQueuePanel returns the panel rows shown above the composer rule, or nil when
-// empty. Each queued prompt is wrapped to the full available width so the whole message
-// is visible in the panel (continuation rows are indented and click the same item).
+// empty. It is a Band card with the same chrome as the composer (a full-height bar,
+// padding, a top pad row and a half-height bottom edge) so it reads as a card of its
+// own. Each queued prompt is wrapped to the full card width so the whole message is
+// visible (continuation rows are indented and click the same item).
 func (m *Model) renderQueuePanel() []string {
+	m.queuePanelItems = nil
 	if len(m.QueuedPrompts) == 0 {
 		return nil
 	}
@@ -23,28 +27,68 @@ func (m *Model) renderQueuePanel() []string {
 	if width < 20 {
 		width = 20
 	}
-	out := make([]string, 0, len(m.QueuedPrompts)+1)
-	rowItem := make([]int, 0, len(m.QueuedPrompts)+1)
-	header := fmt.Sprintf(" Queued (%d)", len(m.QueuedPrompts))
-	out = append(out, StyleFGBold(p.Code).Render(header))
-	rowItem = append(rowItem, -1)
+	bandBG := lipgloss.Color(p.Band)
+	bandStyle := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Text))
+	bandBold := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Code)).Bold(true)
+	bandText := lipgloss.NewStyle().Background(bandBG).Foreground(lipgloss.Color(p.Text))
+	barCol := lipgloss.Color(p.Warn)
+	lhsBar := lipgloss.NewStyle().Foreground(barCol).Render("\u2503")
+	botBar := lipgloss.NewStyle().Foreground(barCol).Render("\u2579")
+	botFill := lipgloss.NewStyle().Foreground(bandBG).Render
+
+	cardW := width - 2
+	if cardW < 16 {
+		cardW = width
+	}
+	leftMargin := ""
+	if width-cardW >= 2 {
+		leftMargin = " "
+	}
+	innerTotal := cardW - 1
+	contentW := innerTotal - 4
+	if contentW < 10 {
+		contentW = 10
+	}
+	padRow := func() string {
+		return leftMargin + lhsBar + bandStyle.Render(strings.Repeat(" ", innerTotal))
+	}
+	cardRow := func(contentStyled string, contentWidth int) string {
+		used := 2 + contentWidth
+		fill := innerTotal - used
+		if fill < 0 {
+			fill = 0
+		}
+		return leftMargin + lhsBar + bandStyle.Render("  ") + contentStyled + bandStyle.Render(strings.Repeat(" ", fill))
+	}
+
+	out := make([]string, 0, len(m.QueuedPrompts)+5)
+	rowItem := make([]int, 0, len(m.QueuedPrompts)+5)
+	addRow := func(row string, item int) {
+		out = append(out, row)
+		rowItem = append(rowItem, item)
+	}
+	addRow(padRow(), -1)
+	header := fmt.Sprintf("Queued (%d)", len(m.QueuedPrompts))
+	addRow(cardRow(bandBold.Render(header), xansi.StringWidth(header)), -1)
 	for i, qp := range m.QueuedPrompts {
 		prefix := fmt.Sprintf(" %d. ", i+1)
 		cont := strings.Repeat(" ", len(prefix))
-		avail := width - len(prefix) - 1
+		avail := contentW - len(prefix)
 		if avail < 10 {
 			avail = 10
 		}
 		text := strings.TrimRight(strings.ReplaceAll(qp.Text, "\r\n", "\n"), "\n")
 		for li, ln := range WrapText(text, avail) {
+			var row string
 			if li == 0 {
-				out = append(out, StyleFG(p.Text).Render(prefix+ln))
+				row = prefix + ln
 			} else {
-				out = append(out, StyleFG(p.Text).Render(cont+ln))
+				row = cont + ln
 			}
-			rowItem = append(rowItem, i)
+			addRow(cardRow(bandText.Render(row), xansi.StringWidth(row)), i)
 		}
 	}
+	addRow(leftMargin+botBar+botFill(strings.Repeat("\u2580", innerTotal)), -1)
 	m.queuePanelItems = rowItem
 	return out
 }
