@@ -264,6 +264,13 @@ On first launch in a directory, Nowt prompts once to trust the workspace (`Y/n`)
 
 ---
 
+## Origins & Credits
+
+- **FreeHand** (Microsoft Research) — the original harness this project ports: <https://github.com/microsoft/FreeHand>
+- **OpenCode** — terminal UI layout and visual design adapted from: <https://github.com/anomalyco/opencode>
+
+---
+
 ## Releases (Maintainers)
 
 Tagging `v*` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to run `go test -count=1 -p 4 ./...`, stamp `nowt --version` via `-ldflags`, cross-compile `nowt-linux-amd64` and `nowt-windows-amd64.exe` with `checksums.txt`, and publish a GitHub Release:
