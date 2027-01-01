@@ -1612,7 +1612,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+a", "home":
 		m.Input.Home()
 	case "end":
-		m.followBottom()
+		m.Input.End()
 	case "ctrl+u":
 		m.Input.KillToStart()
 	case "ctrl+k":
