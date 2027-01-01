@@ -1703,16 +1703,7 @@ func (c *Controller) ImageFile(rawPath string) ([]byte, string, int, error) {
 	if err != nil {
 		return nil, "", 404, fmt.Errorf("no such image here")
 	}
-	allowed := false
-	for _, root := range []string{workdir, c.Dir, os.TempDir()} {
-		if absR, err := filepath.EvalSymlinks(root); err == nil {
-			rel, rErr := filepath.Rel(absR, resolved)
-			if rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				allowed = true
-				break
-			}
-		}
-	}
+	allowed := attachments.WithinRoots(resolved, workdir, c.Dir, os.TempDir())
 	if !allowed && gitflow.InRelatedWorktree(workdir, resolved) {
 		allowed = true
 	}

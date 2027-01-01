@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -502,7 +503,26 @@ func (m *InputModel) InsertText(s string, fromPaste bool) string {
 	return ""
 }
 
-func (m *InputModel) AddImage(data []byte, mime, name string) string {
+// ImageCount reports how many image tokens the composer currently holds.
+func (m *InputModel) ImageCount() int {
+	n := 0
+	for _, info := range m.Tokens {
+		if info.Kind == "image" {
+			n++
+		}
+	}
+	return n
+}
+
+// AddImage attaches an image as an atomic [Image #N] token. It returns the token text
+// and true when a new token was created; false means the same bytes were already
+// attached, so mashing Ctrl-V cannot pile up duplicates.
+func (m *InputModel) AddImage(data []byte, mime, name string) (string, bool) {
+	for _, info := range m.Tokens {
+		if info.Kind == "image" && bytes.Equal(info.Image, data) {
+			return info.Token, false
+		}
+	}
 	m.pushUndo(false)
 	tok := fmt.Sprintf("[Image #%d]", m.NextImageID)
 	m.NextImageID++
@@ -517,7 +537,7 @@ func (m *InputModel) AddImage(data []byte, mime, name string) string {
 		Name:  name,
 	}
 	m.insertRunes([]rune(tok + " "))
-	return tok
+	return tok, true
 }
 
 func (m *InputModel) insertRunes(ins []rune) {

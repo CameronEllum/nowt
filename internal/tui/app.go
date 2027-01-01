@@ -96,6 +96,19 @@ type copiedMsg struct {
 	Err   error
 }
 
+type imagePastedMsg struct {
+	Data []byte
+	MIME string
+	Name string
+	Err  error
+}
+
+type pathAttachedMsg struct {
+	Data []byte
+	MIME string
+	Name string
+	Err  error
+}
 type tickMsg struct {
 	At time.Time
 }
@@ -489,6 +502,28 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.showToast("Copy failed: "+msg.Err.Error(), false, 2500*time.Millisecond)
 		}
 		return m, m.showToast(fmt.Sprintf("Copied %d chars", msg.Chars), true, 2*time.Second)
+
+	case imagePastedMsg:
+		if msg.Err != nil {
+			m.Doc.AppendNotice("Clipboard image error: "+msg.Err.Error(), false)
+			m.followBottom()
+			return m, nil
+		}
+		if tok, ok := m.Input.AddImage(msg.Data, msg.MIME, msg.Name); ok {
+			return m, m.showToast("Attached "+tok, true, 2*time.Second)
+		}
+		return m, m.showToast("Image already attached", false, 2*time.Second)
+
+	case pathAttachedMsg:
+		if msg.Err != nil {
+			m.Doc.AppendNotice("Image attach error: "+msg.Err.Error(), false)
+			m.followBottom()
+			return m, nil
+		}
+		if tok, ok := m.Input.AddImage(msg.Data, msg.MIME, msg.Name); ok {
+			return m, m.showToast("Attached "+tok, true, 2*time.Second)
+		}
+		return m, m.showToast("Image already attached", false, 2*time.Second)
 
 	case agentEventMsg:
 		m.handleAgentEvent(msg.Kind, msg.Data)
@@ -1163,9 +1198,62 @@ func (m *Model) handlePaste(content string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if cmd := m.tryAttachPastedImages(content); cmd != nil {
+		return m, cmd
+	}
+
 	m.Input.InsertText(content, true)
 	m.refreshInputCompletions()
 	return m, nil
+}
+
+// tryAttachPastedImages turns a paste that looks like one image path per line (a file
+// dropped into the terminal, or a copied file:// URI) into image attachments. It
+// returns a command when at least one line was a readable image, leaving plain text
+// pastes untouched.
+func (m *Model) tryAttachPastedImages(content string) tea.Cmd {
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	var paths []string
+	for _, line := range lines {
+		s := strings.TrimSpace(line)
+		if s == "" {
+			continue
+		}
+		if !attachments.LooksLikeImage(s, m.CWD) {
+			return nil
+		}
+		paths = append(paths, s)
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	room := attachments.ImagesMax - m.Input.ImageCount()
+	if room <= 0 {
+		return m.showToast(fmt.Sprintf("Image limit reached (%d)", attachments.ImagesMax), false, 2*time.Second)
+	}
+	if len(paths) > room {
+		paths = paths[:room]
+	}
+	budget := attachments.Budget(m.Agent.Cfg)
+	sessDir := m.SessDir
+	cwd := m.CWD
+	return tea.Batch(m.loadImagePaths(paths, cwd, sessDir, budget)...)
+}
+
+func (m *Model) loadImagePaths(paths []string, cwd, sessDir string, budget int) []tea.Cmd {
+	cmds := make([]tea.Cmd, 0, len(paths))
+	for _, p := range paths {
+		raw := p
+		cmds = append(cmds, func() tea.Msg {
+			roots := []string{sessDir, os.TempDir()}
+			data, mime, name, err := attachments.FromPath(raw, cwd, budget, roots...)
+			if err != nil {
+				return pathAttachedMsg{Err: err}
+			}
+			return pathAttachedMsg{Data: data, MIME: mime, Name: name}
+		})
+	}
+	return cmds
 }
 
 func (m *Model) refreshInputCompletions() {
@@ -1336,23 +1424,24 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "ctrl+v":
-		imgData, clipName, err := platform.ReadClipboardImage()
-		if err != nil {
-			m.Doc.AppendNotice("Clipboard image unavailable: "+err.Error(), false)
-			m.followBottom()
-			return m, nil
+		if m.Input.ImageCount() >= attachments.ImagesMax {
+			return m, m.showToast(fmt.Sprintf("Image limit reached (%d)", attachments.ImagesMax), false, 2*time.Second)
 		}
-		if clipName == "" {
-			clipName = "clipboard"
+		budget := attachments.Budget(m.Agent.Cfg)
+		return m, func() tea.Msg {
+			imgData, clipName, err := platform.ReadClipboardImage()
+			if err != nil {
+				return imagePastedMsg{Err: err}
+			}
+			if clipName == "" {
+				clipName = "clipboard"
+			}
+			prep, mime, err := attachments.Prepare(imgData, clipName, budget)
+			if err != nil {
+				return imagePastedMsg{Err: err}
+			}
+			return imagePastedMsg{Data: prep, MIME: mime, Name: clipName}
 		}
-		prep, mime, err := attachments.Prepare(imgData, clipName, attachments.Budget(m.Agent.Cfg))
-		if err != nil {
-			m.Doc.AppendNotice("Clipboard image error: "+err.Error(), false)
-			m.followBottom()
-			return m, nil
-		}
-		m.Input.AddImage(prep, mime, clipName)
-		return m, nil
 
 	case "ctrl+g":
 		tmp, err := os.CreateTemp("", "nowt-draft-*.md")
@@ -1815,6 +1904,54 @@ func (m *Model) submitMessage(text string, imgs []PlaceholderToken) tea.Cmd {
 	return m.startTurn(text, dataParts)
 }
 
+// withImageMarker notes how many images ride along with a prompt. External backends do
+// not echo attachments in their session history, so the band is the only record.
+func withImageMarker(text string, n int) string {
+	if n <= 0 {
+		return text
+	}
+	label := "[image]"
+	if n > 1 {
+		label = fmt.Sprintf("[%d images]", n)
+	}
+	if strings.TrimSpace(text) == "" {
+		return label
+	}
+	return text + " " + label
+}
+
+// imagePartsFromWire converts the OpenAI-shaped content parts built by submitMessage
+// into backend image parts, so external backends can forward the same attachments.
+func imagePartsFromWire(dataParts []map[string]any) []backend.ImagePart {
+	var out []backend.ImagePart
+	for i, part := range dataParts {
+		iu, _ := part["image_url"].(map[string]any)
+		if iu == nil {
+			continue
+		}
+		url, _ := iu["url"].(string)
+		const prefix = "data:"
+		if !strings.HasPrefix(url, prefix) {
+			continue
+		}
+		rest := url[len(prefix):]
+		mime, b64, found := strings.Cut(rest, ";base64,")
+		if !found || mime == "" {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		out = append(out, backend.ImagePart{
+			Name: fmt.Sprintf("image-%d", i+1),
+			MIME: mime,
+			Data: raw,
+		})
+	}
+	return out
+}
+
 func (m *Model) startTurn(text string, dataParts []map[string]any) tea.Cmd {
 	if m.Backend != nil {
 		m.Busy = true
@@ -1822,13 +1959,13 @@ func (m *Model) startTurn(text string, dataParts []map[string]any) tea.Cmd {
 		m.Activity = "Thinking"
 		m.lastTermState = tea.ProgramStateWorking
 		m.TurnCount++
-		m.Doc.AppendUserBand(text, m.TurnCount)
+		m.Doc.AppendUserBand(withImageMarker(text, len(dataParts)), m.TurnCount)
 		m.followBottom()
 		b := m.Backend
 		return tea.Batch(
 			m.scheduleTick(),
 			func() tea.Msg {
-				if err := b.Submit(context.Background(), backend.TurnRequest{Text: text}); err != nil {
+				if err := b.Submit(context.Background(), backend.TurnRequest{Text: text, Images: imagePartsFromWire(dataParts)}); err != nil {
 					return turnDoneMsg{Status: "error", Summary: err.Error(), Err: err, Dur: time.Since(m.TurnStart)}
 				}
 				return nil
@@ -1907,11 +2044,11 @@ func (m *Model) steerMessage(text string, dataParts []map[string]any) tea.Cmd {
 	// deliver it; consumePendingSteer suppresses the duplicate band on the event.
 	m.pendingSteer = append(m.pendingSteer, text)
 	m.TurnCount++
-	m.Doc.AppendUserBand(text, m.TurnCount)
+	m.Doc.AppendUserBand(withImageMarker(text, len(dataParts)), m.TurnCount)
 	m.followBottom()
 	if m.Backend != nil {
 		b := m.Backend
-		go func() { _ = b.Submit(context.Background(), backend.TurnRequest{Text: text, Delivery: "steer"}) }()
+		go func() { _ = b.Submit(context.Background(), backend.TurnRequest{Text: text, Images: imagePartsFromWire(dataParts), Delivery: "steer"}) }()
 		return m.showToast("Steering: "+truncateLabel(text, 40), true, 2*time.Second)
 	}
 	m.Agent.QueueMessage(text, dataParts)

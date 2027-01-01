@@ -154,6 +154,7 @@ func (b *OpenCodeBackend) Capabilities() Capabilities {
 	return Capabilities{
 		SupportsUndo:        false,
 		SupportsContextEdit: false,
+		SupportsPlanMode:    true,
 		SupportsPermissions: true,
 		SupportsModels:      true,
 		SupportsSteer:       true,
@@ -375,6 +376,26 @@ func (b *OpenCodeBackend) Submit(ctx context.Context, req TurnRequest) error {
 		return fmt.Errorf("no active OpenCode session")
 	}
 	payload := map[string]any{"text": req.Text}
+	if len(req.Images) > 0 {
+		files := make([]map[string]any, 0, len(req.Images))
+		for _, im := range req.Images {
+			if len(im.Data) == 0 || im.MIME == "" {
+				continue
+			}
+			name := im.Name
+			if name == "" {
+				name = "image"
+			}
+			files = append(files, map[string]any{
+				"uri":  "data:" + im.MIME + ";base64," + base64.StdEncoding.EncodeToString(im.Data),
+				"name": name,
+				"mime": im.MIME,
+			})
+		}
+		if len(files) > 0 {
+			payload["files"] = files
+		}
+	}
 	if req.Delivery == "steer" || req.Delivery == "queue" {
 		payload["delivery"] = req.Delivery
 	}

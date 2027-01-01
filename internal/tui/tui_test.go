@@ -1,8 +1,12 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -2051,4 +2055,123 @@ func TestBackendLabelInFooterOnlyWhenNonNative(t *testing.T) {
 	if m.Modal != nil {
 		t.Fatalf("expected clicking backend text to do nothing, got modal %+v", m.Modal)
 	}
+}
+func TestImageTokenDedupeAndLimit(t *testing.T) {
+	inp := NewInputModel("", false)
+	png := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x01}
+
+	tok, ok := inp.AddImage(png, "image/png", "shot.png")
+	if !ok || tok != "[Image #1]" {
+		t.Fatalf("first AddImage: tok=%q ok=%v", tok, ok)
+	}
+	same, ok2 := inp.AddImage(png, "image/png", "shot.png")
+	if ok2 || same != "[Image #1]" {
+		t.Fatalf("duplicate must not add a token: tok=%q ok=%v", same, ok2)
+	}
+	if inp.ImageCount() != 1 {
+		t.Fatalf("expected 1 image token, got %d", inp.ImageCount())
+	}
+
+	// Distinct bytes add a second token
+	other := append([]byte{}, png...)
+	other[8] = 0x02
+	if tok2, ok3 := inp.AddImage(other, "image/png", "two.png"); !ok3 || tok2 != "[Image #2]" {
+		t.Fatalf("second distinct AddImage: tok=%q ok=%v", tok2, ok3)
+	}
+	if inp.ImageCount() != 2 {
+		t.Fatalf("expected 2 image tokens, got %d", inp.ImageCount())
+	}
+}
+
+func TestPastedImagePathBecomesAttachment(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	work := t.TempDir()
+	sess := t.TempDir()
+	ag := fhruntime.NewAgent(work)
+	ag.Cfg["model"] = "deepseek-v4.1-flash"
+	ag.Cfg["provider"] = "openai-chat"
+	m := NewModel(sess, work, ag)
+	m.Width, m.Height = 60, 20
+	m.Doc.Reflow(m.Width)
+
+	shot := writeTestPNGFile(t, work, "shot.png")
+
+	model, cmd := m.Update(tea.PasteMsg{Content: shot})
+	m = model.(*Model)
+	if cmd == nil {
+		t.Fatalf("expected a command to load the pasted image path")
+	}
+	// Drain the command: it returns a pathAttachedMsg carrying the image bytes.
+	msg := cmd()
+	if _, ok := msg.(pathAttachedMsg); !ok {
+		t.Fatalf("expected pathAttachedMsg, got %T", msg)
+	}
+	model, _ = m.Update(msg)
+	m = model.(*Model)
+	if m.Input.ImageCount() != 1 {
+		t.Fatalf("expected the composer to hold one image, got %d (value=%q)", m.Input.ImageCount(), m.Input.Value())
+	}
+	_, imgs := m.Input.Expand()
+	if len(imgs) != 1 || imgs[0].Name != "shot.png" {
+		t.Fatalf("unexpected Expand images: %+v", imgs)
+	}
+
+	// A plain text paste still collapses into a pasted-text token, not an image.
+	m.Input.Clear()
+	model, _ = m.Update(tea.PasteMsg{Content: strings.Repeat("plain text line\n", 8)})
+	m = model.(*Model)
+	if m.Input.ImageCount() != 0 {
+		t.Fatalf("text paste must not create an image token")
+	}
+}
+
+func TestImagePastedMsgAttachesOffThread(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	work := t.TempDir()
+	ag := fhruntime.NewAgent(work)
+	ag.Cfg["model"] = "deepseek-v4.1-flash"
+	ag.Cfg["provider"] = "openai-chat"
+	m := NewModel(t.TempDir(), work, ag)
+	m.Width, m.Height = 60, 20
+	m.Doc.Reflow(m.Width)
+
+	shot := writeTestPNGFile(t, work, "clip.png")
+	data, err := os.ReadFile(shot)
+	if err != nil {
+		t.Fatalf("read png: %v", err)
+	}
+	model, cmd := m.Update(imagePastedMsg{Data: data, MIME: "image/png", Name: "clip.png"})
+	m = model.(*Model)
+	if cmd == nil {
+		t.Fatalf("expected a toast command after attaching")
+	}
+	if m.Input.ImageCount() != 1 {
+		t.Fatalf("expected one image token after imagePastedMsg, got %d", m.Input.ImageCount())
+	}
+
+	// An error message becomes a notice instead of a token.
+	model, _ = m.Update(imagePastedMsg{Err: fmt.Errorf("no image in clipboard")})
+	m = model.(*Model)
+	if m.Input.ImageCount() != 1 {
+		t.Fatalf("error message must not add a token")
+	}
+}
+
+func writeTestPNGFile(t *testing.T, dir, name string) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for x := 0; x < 4; x++ {
+		for y := 0; y < 4; y++ {
+			img.Set(x, y, color.RGBA{10, 200, 10, 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, buf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+	return p
 }

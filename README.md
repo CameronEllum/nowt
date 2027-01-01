@@ -8,7 +8,7 @@
 
 Minimalist Go coding agent harness: **nowt** but a ~1 KB system prompt, a single shell tool, and a model-editable `transcript.json`. Built as a fast, zero-dependency static binary (`CGO_ENABLED=0`) for Linux (`amd64`) and Windows (`amd64`).
 
-> `nowt` began as a Go port of **FreeHand**, preserving FreeHand's core philosophy of radical harness simplicity—a minimal ~1 KB system prompt, one shell tool, and a model-editable `transcript.json`. Much of `nowt`'s terminal UI layout and visual design was copied and adapted from **OpenCode**.
+> `nowt` began as a Go port of **[FreeHand](https://github.com/microsoft/FreeHand)**, preserving FreeHand's core philosophy of radical harness simplicity—a minimal ~1 KB system prompt, one shell tool, and a model-editable `transcript.json`. Much of `nowt`'s terminal UI layout and visual design was copied and adapted from **[OpenCode](https://github.com/anomalyco/opencode)**.
 
 ---
 
@@ -187,7 +187,7 @@ Stop eager models from editing files before a design is ready—without adding e
 | `Ctrl+P` | Open command palette |
 | `Ctrl+O` | Cycle command output view (summary → expanded → hidden) |
 | `Ctrl+F` / `Ctrl+R` | Search transcript / reverse search input history |
-| `Ctrl+G` / `Ctrl+V` | Edit draft in `$EDITOR` / paste clipboard image |
+| `Ctrl+G` / `Ctrl+V` | Edit draft in `$EDITOR` / attach an image from the clipboard |
 | `Ctrl+J` / `Alt+Enter` | Insert newline in composer |
 | `Ctrl+Z` / `Ctrl+Shift+Z` (or `Ctrl+Y`) | Undo / redo edit in the composer |
 
@@ -195,6 +195,13 @@ Stop eager models from editing files before a design is ready—without adding e
 | `Esc` / `Ctrl+C` ×2 | Stop current turn / exit |
 | `?` (empty input) | Show shortcut sheet |
 
+### Attaching images
+
+- `Ctrl+V` attaches an image from the OS clipboard (PNG, JPEG, GIF or WebP).
+- Pasting or dropping a file path (or a `file://` URI) that points at an image attaches it instead of inserting the path as text.
+- Each attachment becomes an `[Image #N]` token in the composer and is sent with the turn. The same image pasted twice is de-duplicated, and at most 8 images ride on one prompt.
+- Each image is validated and downscaled to fit `image_max_bytes` (default 4 MB, minimum 1 KB; see `/config`).
+- Images are forwarded to external backends too, including OpenCode (`files` parts with data URIs).
 Common slash commands: `/plan`, `/build`, `/config`, `/status`, `/model`, `/effort`, `/diff`, `/undo`, `/copy`, `/fork`, `/new`, `/resume`, `/rename`, `/context`, `/thinking`, `/skills`, `/mcp`, `/theme`, `/width`, `/sound`, `/usage`, `/export`, `/help`, `/quit`. Prefix `!cmd` to run a shell command and share its output with the model, `!!cmd` to run privately, and `@file` to fuzzy-complete workspace paths.
 
 ---
@@ -207,6 +214,37 @@ Nowt works out of the box inside **Herdr** (and `tmux` / SSH terminals) with no 
 - **Safe Parallel Panes (`tui.lock`):** Each open TUI pane holds `.state/tui.lock` on its session. Opening a second Herdr pane in the same directory checks `session.IsActive` and starts a fresh session automatically instead of colliding on `--continue`. Use `nowt --resume` to reattach intentionally.
 - **SSH Clipboard (OSC 52):** `/copy` and mouse drag-selection copy over SSH to your local clipboard when `SSH_CONNECTION` or `SSH_TTY` is set.
 - **Selection & Copy:** drag-select copies from the transcript, activity line, composer edit box, the model/effort/mode meta row, and the bottom footer. Clickable items fire on click (press+release without a drag); dragging over them selects their text instead. `Ctrl+C` copies the active selection and `Esc` clears it.
+
+---
+
+## Backends (Native / OpenCode)
+
+Nowt's terminal UI can drive either its own **native** agent loop (the FreeHand-style one-shell-tool loop) or an **OpenCode v2 server** over HTTP + SSE.
+
+| | Native | OpenCode |
+| --- | --- | --- |
+| Agent loop | `nowt` (`internal/runtime`) | the OpenCode server process |
+| Transcript file, prompt, shell tool | owned by nowt | owned by OpenCode |
+| `/undo`, rewind, context edit | yes | no (capability-gated with a notice) |
+| Plan mode | yes | when the backend advertises plan mode |
+| Models / sessions / permissions / diff | yes | yes (via the backend) |
+
+Select it with flags, the slash command, or persisted settings:
+
+```bash
+nowt --backend opencode            # attach to a running OpenCode server (auto-discovered)
+nowt --opencode http://127.0.0.1:PORT   # or point at an explicit server URL
+```
+
+```
+/backend                           # show the active backend
+/backend opencode [url]            # switch to the OpenCode server
+/backend native                    # switch back to the native loop
+```
+
+The bottom footer shows the backend name when it is not native. Native-only commands refuse cleanly on a backend that does not declare the capability, instead of failing silently.
+
+See **Backends** in [`internal/backend/backend.go`](internal/backend/backend.go) for the interface and `Capabilities` contract.
 
 ---
 

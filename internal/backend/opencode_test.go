@@ -198,3 +198,67 @@ func TestOpenCodeBackendEndToEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestSubmitForwardsImagesAsFiles(t *testing.T) {
+	const wantPW = "pw"
+	var mu sync.Mutex
+	var captured map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
+			_, _ = fmt.Fprint(w, `{"version":"2.6.5"}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+			_, _ = fmt.Fprint(w, `{"id":"ses_img_1"}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_img_1/prompt":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			captured = body
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+
+	sm := LoadSessionMap(filepath.Join(t.TempDir(), "map.json"))
+	b := NewOpenCodeBackend(OpenCodeConfig{BaseURL: srv.URL, Password: wantPW, Workdir: t.TempDir(), SessionMap: sm})
+	defer b.Close()
+	if err := b.Start(context.Background()); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+
+	png := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0xAA}
+	err := b.Submit(context.Background(), TurnRequest{
+		Text:   "look at this",
+		Images: []ImagePart{{Name: "shot.png", MIME: "image/png", Data: png}},
+	})
+	if err != nil {
+		t.Fatalf("Submit failed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if captured == nil {
+		t.Fatalf("prompt body was not captured")
+	}
+	if captured["text"] != "look at this" {
+		t.Fatalf("unexpected text: %v", captured["text"])
+	}
+	files, _ := captured["files"].([]any)
+	if len(files) != 1 {
+		t.Fatalf("expected one file part, got %v", captured["files"])
+	}
+	f0, _ := files[0].(map[string]any)
+	uri, _ := f0["uri"].(string)
+	wantURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+	if uri != wantURI {
+		t.Fatalf("unexpected uri: %q", uri)
+	}
+	if f0["name"] != "shot.png" || f0["mime"] != "image/png" {
+		t.Fatalf("unexpected file metadata: %v", f0)
+	}
+}

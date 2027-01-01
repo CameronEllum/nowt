@@ -6,9 +6,12 @@ import (
 )
 
 // Capabilities declares which optional harness features a Backend supports.
+// The TUI gates native-only commands (/undo, /context, plan mode) on these
+// instead of assuming every backend can do what the native loop does.
 type Capabilities struct {
 	SupportsUndo        bool
 	SupportsContextEdit bool
+	SupportsPlanMode    bool
 	SupportsPermissions bool
 	SupportsModels      bool
 	SupportsSteer       bool
@@ -64,9 +67,17 @@ type Event struct {
 	Duration        time.Duration
 }
 
+// ImagePart is an image attached to a turn. Backends choose their own encoding.
+type ImagePart struct {
+	Name string
+	MIME string
+	Data []byte
+}
+
 // TurnRequest is a prompt submitted to a Backend.
 type TurnRequest struct {
 	Text     string
+	Images   []ImagePart
 	Delivery string // "" | "steer" | "queue"
 }
 

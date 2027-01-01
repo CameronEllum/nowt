@@ -101,6 +101,10 @@ end try`, tmpPath, tmpPath)
 		return nil, "", errors.New("no image in macOS clipboard")
 	}
 
+	if os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" {
+		return nil, "", errors.New("remote session: the local clipboard is unreachable - attach the file by path instead")
+	}
+
 	if os.Getenv("WAYLAND_DISPLAY") != "" {
 		if p, err := exec.LookPath("wl-paste"); err == nil {
 			for _, mime := range []string{"image/png", "image/jpeg", "image/webp", "image/gif"} {
@@ -119,5 +123,5 @@ end try`, tmpPath, tmpPath)
 			}
 		}
 	}
-	return nil, "", errors.New("no image in clipboard (requires wl-paste or xclip)")
+	return nil, "", errors.New("no image in clipboard (install wl-paste on Wayland or xclip on X11, or attach the file by path)")
 }
