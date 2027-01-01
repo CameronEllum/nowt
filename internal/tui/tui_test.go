@@ -998,8 +998,8 @@ func TestBusySteerAndQueueModes(t *testing.T) {
 	m.TurnStart = time.Now()
 	m.TurnCount = 1
 	act := xansi.Strip(strings.Join(m.renderActivity(), "\n"))
-	if !strings.Contains(act, "Enter queues") {
-		t.Fatalf("expected 'Enter queues' in busy activity line, got %q", act)
+	if strings.Contains(act, "Enter queues") || strings.Contains(act, "Enter steers") {
+		t.Fatalf("expected no enter-mode hint in busy activity line, got %q", act)
 	}
 
 	m.submitMessage("queued follow-up 1", nil)
@@ -1049,11 +1049,12 @@ func TestBusySteerAndQueueModes(t *testing.T) {
 		t.Fatalf("expected steer mode visible in composerMeta.Extra, got %q", meta.Extra)
 	}
 
-	// Submitting while busy in steer mode pushes straight to Agent inbox and updates activity hint.
+	// Submitting while busy in steer mode pushes straight to Agent inbox; the activity
+	// line carries no enter-mode hint (the composer meta already shows the mode).
 	m.Busy = true
 	actSteer := xansi.Strip(strings.Join(m.renderActivity(), "\n"))
-	if !strings.Contains(actSteer, "Enter steers") {
-		t.Fatalf("expected 'Enter steers' in busy activity line, got %q", actSteer)
+	if strings.Contains(actSteer, "Enter steers") || strings.Contains(actSteer, "Enter queues") {
+		t.Fatalf("expected no enter-mode hint in busy activity line, got %q", actSteer)
 	}
 	m.submitMessage("pivot now", nil)
 	if !m.Agent.HasPending() || len(m.QueuedPrompts) != 0 {
@@ -2537,7 +2538,7 @@ func TestWaitingModalBlocksStatusAndTitle(t *testing.T) {
 	}
 }
 
-func TestQueuePanelShowsFullPromptWrapped(t *testing.T) {
+func TestQueuePanelTruncatesEachEntryToOneLine(t *testing.T) {
 	t.Setenv("NOWT_HOME", t.TempDir())
 	ag := fhruntime.NewAgent(t.TempDir())
 	m := NewModel(t.TempDir(), t.TempDir(), ag)
@@ -2548,23 +2549,35 @@ func TestQueuePanelShowsFullPromptWrapped(t *testing.T) {
 
 	long := "first part of the queued prompt " + strings.Repeat("word ", 24) + "tailendmarker"
 	m.queuePrompt(long, nil)
+	m.queuePrompt("second line one\nline two", nil)
 	rows := m.renderQueuePanel()
-	if len(rows) < 3 {
-		t.Fatalf("expected the long prompt to wrap over multiple panel rows, got %d: %v", len(rows), rows)
+	// pad, header, one row per entry, bottom edge.
+	if len(rows) != 5 {
+		t.Fatalf("expected 5 panel rows (pad, header, 2 entries, edge), got %d: %v", len(rows), rows)
 	}
-	joined := xansi.Strip(strings.Join(rows, " "))
-	if !strings.Contains(joined, "first part of the queued prompt") || !strings.Contains(joined, "tailendmarker") {
-		t.Fatalf("expected whole prompt visible in panel, got:\n%s", joined)
+	plain := make([]string, len(rows))
+	for i, r := range rows {
+		plain[i] = xansi.Strip(r)
+	}
+	if !strings.Contains(plain[2], "1. first part of the queued prompt") {
+		t.Fatalf("expected truncated first entry on one row, got %q", plain[2])
+	}
+	if strings.Contains(plain[2], "tailendmarker") {
+		t.Fatalf("expected long entry truncated, got %q", plain[2])
+	}
+	if !strings.Contains(plain[3], "2. second line one line two") {
+		t.Fatalf("expected newlines collapsed onto one row, got %q", plain[3])
 	}
 	for _, r := range rows {
 		if w := xansi.StringWidth(r); w > m.Width {
 			t.Fatalf("panel row exceeded width %d (%d): %q", m.Width, w, r)
 		}
 	}
-	// Continuation rows still map to the prompt item for clicks (bottom edge does not).
-	lastText := len(rows) - 2
-	if idx, ok := m.queuePanelHit(lastText); !ok || idx != 0 {
-		t.Fatalf("expected last text row to map to queued item 0, got idx=%d ok=%v", idx, ok)
+	if idx, ok := m.queuePanelHit(2); !ok || idx != 0 {
+		t.Fatalf("expected entry row 2 to map to queued item 0, got idx=%d ok=%v", idx, ok)
+	}
+	if idx, ok := m.queuePanelHit(3); !ok || idx != 1 {
+		t.Fatalf("expected entry row 3 to map to queued item 1, got idx=%d ok=%v", idx, ok)
 	}
 	if _, ok := m.queuePanelHit(len(rows) - 1); ok {
 		t.Fatalf("expected bottom edge row not to map to an item")

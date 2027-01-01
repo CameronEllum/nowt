@@ -9,14 +9,14 @@ import (
 )
 
 // Queued panel: a list of pending queued prompts shown above the composer rule.
-// Each row is " 1. <truncated text>  [Enter to send now]"; clicking a row opens a modal
+// Each item is a single line (" 1. <truncated text>"); clicking a row opens a modal
 // with the full message and options to send it immediately or remove it.
 
 // renderQueuePanel returns the panel rows shown above the composer rule, or nil when
 // empty. It is a Band card with the same chrome as the composer (a full-height bar,
 // padding, a top pad row and a half-height bottom edge) so it reads as a card of its
-// own. Each queued prompt is wrapped to the full card width so the whole message is
-// visible (continuation rows are indented and click the same item).
+// own. Each queued prompt is truncated to one line at the card width; click a row to
+// see the whole message in the queued dialog.
 func (m *Model) renderQueuePanel() []string {
 	m.queuePanelItems = nil
 	if len(m.QueuedPrompts) == 0 {
@@ -72,21 +72,14 @@ func (m *Model) renderQueuePanel() []string {
 	addRow(cardRow(bandBold.Render(header), xansi.StringWidth(header)), -1)
 	for i, qp := range m.QueuedPrompts {
 		prefix := fmt.Sprintf(" %d. ", i+1)
-		cont := strings.Repeat(" ", len(prefix))
 		avail := contentW - len(prefix)
 		if avail < 10 {
 			avail = 10
 		}
-		text := strings.TrimRight(strings.ReplaceAll(qp.Text, "\r\n", "\n"), "\n")
-		for li, ln := range WrapText(text, avail) {
-			var row string
-			if li == 0 {
-				row = prefix + ln
-			} else {
-				row = cont + ln
-			}
-			addRow(cardRow(bandText.Render(row), xansi.StringWidth(row)), i)
-		}
+		// One line per entry: collapse newlines/whitespace, then truncate at the card width.
+		text := strings.Join(strings.Fields(qp.Text), " ")
+		row := prefix + xansi.Truncate(text, avail, ".")
+		addRow(cardRow(bandText.Render(row), xansi.StringWidth(row)), i)
 	}
 	addRow(leftMargin+botBar+botFill(strings.Repeat("\u2580", innerTotal)), -1)
 	m.queuePanelItems = rowItem

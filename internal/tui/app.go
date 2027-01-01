@@ -2440,15 +2440,11 @@ func (m *Model) renderActivity() []string {
 			turnPart = fmt.Sprintf("turn %d · ", m.TurnCount)
 		}
 		el := FormatDuration(time.Since(m.TurnStart))
-		modeHint := "Enter queues"
-		if m.BusyMode == "steer" {
-			modeHint = "Enter steers"
-		}
 		qPart := ""
 		if len(m.QueuedPrompts) > 0 {
 			qPart = fmt.Sprintf(" · %d queued", len(m.QueuedPrompts))
 		}
-		left = " " + StyleFGBold(dotCol).Render("●") + " " + StyleFG(p.Text).Render(label) + StyleFG(p.Dim).Render(fmt.Sprintf(" · %s%s · %s%s · Esc to stop", turnPart, el, modeHint, qPart))
+		left = " " + StyleFGBold(dotCol).Render("●") + " " + StyleFG(p.Text).Render(label) + StyleFG(p.Dim).Render(fmt.Sprintf(" · %s%s%s · Esc to stop", turnPart, el, qPart))
 	} else if len(m.QueuedPrompts) > 0 {
 		left = " " + StyleFGBold(p.Code).Render("☰") + " " + StyleFG(p.Text).Render(fmt.Sprintf("%d queued", len(m.QueuedPrompts))) + StyleFG(p.Dim).Render(fmt.Sprintf(" (%s) · /queue clear", truncateLabel(m.QueuedPrompts[0].Text, 36)))
 	}
