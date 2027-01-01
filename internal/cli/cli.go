@@ -59,7 +59,7 @@ var subcommands = map[string]bool{
 	"models": true, "sessions": true, "trace": true, "skills": true,
 	"config": true,
 	"mcp": true, "acp": true, "web": true, "stats": true,
-	"doctor": true, "gc": true, "update": true, "check": true,
+	"doctor": true, "gc": true, "update": true, "rebuild": true, "check": true,
 }
 
 // Main dispatches CLI arguments and returns the process exit code.
@@ -306,6 +306,8 @@ func dispatchSubcommand(cmd string, args []string, top RunOptions) int {
 		return cmdGC(args)
 	case "update":
 		return cmdUpdate(args)
+	case "rebuild":
+		return cmdRebuild(args)
 	case "check":
 		return cmdCheck(args)
 	default:
@@ -339,6 +341,7 @@ Commands:
   doctor                   Run offline environment and security checks
   gc [--days N] [--dry-run] Reclaim old trash, traces, outputs, and snapshots
   update [--check] [--force] Check for and install the latest Nowt release
+  rebuild                  Rebuild nowt from the local source tree (renames the running exe)  
   check [service]          Run live end-to-end provider checks
 
 Options:
@@ -1087,6 +1090,26 @@ func cmdStats(args []string) int {
 		fmt.Printf("%-12s %8d %8d %12d %12d %9.2f$\n",
 			r.Harness, r.Sessions, r.Calls, r.InputTokens, r.OutputTokens, r.CostUSD)
 	}
+	return 0
+}
+
+// cmdRebuild rebuilds nowt from the local source tree and installs the result next to
+// the running executable (on Windows the running exe is renamed to nowt-<date-time>.exe first).
+func cmdRebuild(args []string) int {
+	for _, a := range args {
+		switch a {
+		case "-h", "--help":
+			fmt.Println("Usage: nowt rebuild")
+			fmt.Println("Rebuilds nowt from the current source tree. The running binary is renamed to nowt-<date-time>.exe (Windows) so the new build can take its place; restart nowt to use it.")
+			return 0
+		}
+	}
+	res, err := fhruntime.RebuildSelf(context.Background(), fhruntime.SelfUpdateOptions{})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "rebuild failed: %v\n", err)
+		return 1
+	}
+	fmt.Printf("Built %s (previous binary kept at %s)\nRestart nowt to use the new build.\n", res.NewPath, res.BackupPath)
 	return 0
 }
 

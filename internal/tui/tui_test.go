@@ -2239,3 +2239,94 @@ func TestBackendCapabilitiesGateNativeOnlyCommands(t *testing.T) {
 		t.Fatalf("expected fake backend caps override to report SupportsPlanMode")
 	}
 }
+func TestRebuildCommandRefusesOnBackendAndReportsDone(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 100, 30
+
+	// Plain message handler for rebuildDoneMsg.
+	m.Update(rebuildDoneMsg{Res: &fhruntime.RebuildResult{NewPath: `C:\repo\nowt.exe`, BackupPath: `C:\repo\nowt-20260101-120000.exe`}})
+	if !strings.Contains(m.Doc.PlainText(), `C:\repo\nowt-20260101-120000.exe`) {
+		t.Fatalf("expected rebuild notice with backup path, got:\n%s", m.Doc.PlainText())
+	}
+	m.Update(rebuildDoneMsg{Err: fmt.Errorf("go build failed")})
+	if !strings.Contains(m.Doc.PlainText(), "Rebuild failed: go build failed") {
+		t.Fatalf("expected rebuild failure notice, got:\n%s", m.Doc.PlainText())
+	}
+
+	// On a backend, /rebuild refuses without spawning a build.
+	fb := &fakeBackend{name: "opencode", shortID: "moor-9x", evCh: make(chan backend.Event, 8), replied: make(chan string, 1)}
+	m.attachBackend(fb, "http://127.0.0.1:28894")
+	defer m.detachBackend()
+	if cmd := m.handleSlashCommand("/rebuild"); cmd != nil {
+		t.Fatalf("expected /rebuild to refuse on a backend without running a command")
+	}
+	if !strings.Contains(m.Doc.PlainText(), "OpenCode backend runs its own process") {
+		t.Fatalf("expected refusal notice, got:\n%s", m.Doc.PlainText())
+	}
+}
+func TestEmptyPasteFallsBackToClipboardImageOnWindows(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 100, 30
+
+	// handlePaste("") must not insert text; on Windows it returns a clipboard-image command.
+	_, cmd := m.handlePaste("")
+	if runtime.GOOS == "windows" {
+		if cmd == nil {
+			t.Fatalf("expected empty paste on Windows to attempt a clipboard image read")
+		}
+	} else if cmd != nil {
+		t.Fatalf("expected empty paste on non-Windows to be a no-op")
+	}
+	if m.Input.Value() != "" {
+		t.Fatalf("expected empty paste to leave the composer untouched, got %q", m.Input.Value())
+	}
+
+	// A silent clipboard miss must not add a notice.
+	m.Update(imagePastedMsg{Err: fmt.Errorf("no image in Windows clipboard"), Silent: true})
+	if strings.Contains(m.Doc.PlainText(), "Clipboard image error") {
+		t.Fatalf("expected silent clipboard miss to add no notice, got:\n%s", m.Doc.PlainText())
+	}
+	// A non-silent miss still reports.
+	m.Update(imagePastedMsg{Err: fmt.Errorf("no image in Windows clipboard")})
+	if !strings.Contains(m.Doc.PlainText(), "Clipboard image error: no image in Windows clipboard") {
+		t.Fatalf("expected ctrl+v clipboard error notice, got:\n%s", m.Doc.PlainText())
+	}
+}
+func TestEmptyBracketedPasteTriggersClipboardImageOnWindows(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 100, 30
+
+	// PasteStart then PasteEnd with nothing between (Windows Terminal Ctrl+V on an image).
+	m.Update(tea.PasteStartMsg{})
+	_, cmd := m.Update(tea.PasteEndMsg{})
+	if runtime.GOOS == "windows" {
+		if cmd == nil {
+			t.Fatalf("expected empty bracketed paste on Windows to attempt a clipboard image read")
+		}
+	} else if cmd != nil {
+		t.Fatalf("expected empty bracketed paste on non-Windows to be a no-op")
+	}
+
+	// A paste that carried text must NOT trigger a clipboard image read afterwards.
+	m.Update(tea.PasteStartMsg{})
+	m.Update(tea.PasteMsg{Content: "hello"})
+	_, cmd = m.Update(tea.PasteEndMsg{})
+	if cmd != nil {
+		t.Fatalf("expected text paste to leave clipboard alone, got cmd")
+	}
+	if m.Input.Value() != "hello" {
+		t.Fatalf("expected pasted text in composer, got %q", m.Input.Value())
+	}
+}

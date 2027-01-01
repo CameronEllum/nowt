@@ -156,6 +156,19 @@ nowt -p "fix lint errors" --json   # Emits NDJSON progress/result events
 
 Other useful CLI subcommands: `nowt sessions [list|export|rm]`, `nowt trace [ID]`, `nowt models [--sync]`, `nowt stats [--days N]`, `nowt mcp [list|add|remove|tools|call]`, `nowt gc [--days N] [--dry-run]`, `nowt acp`, `nowt web [--port N]`.
 
+### Local rebuild (`nowt rebuild` / `/rebuild`)
+Rebuild the binary from the current source tree while nowt is running:
+
+```bash
+nowt rebuild      # CLI
+/rebuild          # TUI slash command (also listed in /help)
+```
+
+- **Windows:** the running `nowt.exe` cannot be overwritten, so it is first renamed to `nowt-<date-time>.exe` (e.g. `nowt-20260101-120000.exe`) and the new build takes the original `nowt.exe` name. The running process keeps executing from the renamed file; the next start uses the new binary.
+- **Linux/macOS:** the binary is replaced in place via rename.
+- If the build fails, the original binary is restored from the backup.
+- The module root is found by walking up from the executable (or cwd) to a `go.mod` declaring `module nowt`, so it must be run from a checkout of this repository with Go available.
+- Commands that reference the binary (e.g. `nowt mcp ...` in the model's shell) keep using the canonical `nowt.exe`, even after the running exe was renamed.
 ### Plan Mode (`Shift+Tab`, `/plan`, `/build`)
 Stop eager models from editing files before a design is ready—without adding extra tools or heavy workflows:
 - Press **`Shift+Tab`** (or run `/plan` / `/build`) to toggle between **`Plan`** (amber indicator) and **`Nowt`** (build mode).
@@ -197,7 +210,7 @@ Stop eager models from editing files before a design is ready—without adding e
 
 ### Attaching images
 
-- `Ctrl+V` attaches an image from the OS clipboard (PNG, JPEG, GIF or WebP).
+- `Ctrl+V` / `Alt+V` (or `/paste`) attaches an image from the OS clipboard (PNG, JPEG, GIF or WebP). In Windows Terminal, Ctrl+V is intercepted as a terminal paste; if the clipboard holds an image the empty bracketed paste is detected and the image is attached automatically.
 - Pasting or dropping a file path (or a `file://` URI) that points at an image attaches it instead of inserting the path as text.
 - Each attachment becomes an `[Image #N]` token in the composer and is sent with the turn. The same image pasted twice is de-duplicated, and at most 8 images ride on one prompt.
 - Each image is validated and downscaled to fit `image_max_bytes` (default 4 MB, minimum 1 KB; see `/config`).

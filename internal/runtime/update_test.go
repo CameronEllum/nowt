@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -188,5 +190,78 @@ func TestSelfUpdateDownloadsVerifiesAndSwaps(t *testing.T) {
 	gotNew, _ := os.ReadFile(targetPath)
 	if !bytes.Equal(gotNew, newBin) {
 		t.Fatalf("expected swapped binary %q, got %q", newBin, gotNew)
+	}
+}
+
+func TestRebuildSelfRenamesAndBuilds(t *testing.T) {
+	// Fake module root with go.mod; stub the build step so no toolchain is needed.
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module nowt\n\ngo 1.26.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orig := runGoBuild
+	t.Cleanup(func() { runGoBuild = orig })
+	var gotModuleRoot, gotOut string
+	var gotEnv []string
+	runGoBuild = func(ctx context.Context, moduleRoot, outPath, ldflags string, env []string) ([]byte, error) {
+		gotModuleRoot = moduleRoot
+		gotOut = outPath
+		gotEnv = env
+		if err := os.WriteFile(outPath, []byte("NEWBIN"), 0o755); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+
+	exeDir := t.TempDir()
+	exe := filepath.Join(exeDir, "nowt")
+	if goruntime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	if err := os.WriteFile(exe, []byte("OLD"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := RebuildSelf(context.Background(), SelfUpdateOptions{ExecPath: exe})
+	if err != nil {
+		t.Fatalf("RebuildSelf failed: %v", err)
+	}
+	_ = gotEnv
+	if res.NewPath != exe || gotOut != exe {
+		t.Fatalf("expected new binary at %s, got res=%s out=%s", exe, res.NewPath, gotOut)
+	}
+	if filepath.Dir(res.BackupPath) != exeDir || !strings.HasPrefix(filepath.Base(res.BackupPath), "nowt-") {
+		t.Fatalf("expected backup alongside the exe as nowt-<stamp>, got %s", res.BackupPath)
+	}
+	old, _ := os.ReadFile(res.BackupPath)
+	if string(old) != "OLD" {
+		t.Fatalf("expected old binary contents in backup, got %q", old)
+	}
+	built, _ := os.ReadFile(exe)
+	if string(built) != "NEWBIN" {
+		t.Fatalf("expected freshly built contents at %s, got %q", exe, built)
+	}
+	if !strings.HasSuffix(gotModuleRoot, "") || gotModuleRoot == "" {
+		t.Fatalf("expected module root passed to build, got %q", gotModuleRoot)
+	}
+
+	// A failed build must restore the original binary from the backup.
+	exe2Dir := t.TempDir()
+	exe2 := filepath.Join(exe2Dir, "nowt")
+	if goruntime.GOOS == "windows" {
+		exe2 += ".exe"
+	}
+	if err := os.WriteFile(exe2, []byte("OLD2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGoBuild = func(ctx context.Context, moduleRoot, outPath, ldflags string, env []string) ([]byte, error) {
+		return []byte("compile error"), fmt.Errorf("exit status 1")
+	}
+	if _, err := RebuildSelf(context.Background(), SelfUpdateOptions{ExecPath: exe2}); err == nil {
+		t.Fatalf("expected error when build fails")
+	}
+	restored, _ := os.ReadFile(exe2)
+	if string(restored) != "OLD2" {
+		t.Fatalf("expected original binary restored after failed build, got %q", restored)
 	}
 }

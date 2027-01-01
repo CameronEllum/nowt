@@ -549,7 +549,7 @@ func (m *ModalState) renderCard(width, height int, p Palette) ([]string, int) {
 			{"Click command", "Expand / collapse that command block"},
 			{"Ctrl-O", "Expand / fold all command & tool outputs"},
 			{"Ctrl-End", "Jump back to live bottom output"},
-			{"Ctrl-V", "Attach image from clipboard"},
+			{"Ctrl-V / Alt-V", "Attach image from clipboard"},
 			{"Drop file", "Dropping an image path attaches it"},
 			{"Ctrl-G", "Edit draft in $EDITOR"},
 			{"Ctrl-F", "Search transcript (Enter next, Esc close)"},

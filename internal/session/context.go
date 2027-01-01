@@ -116,10 +116,47 @@ func OwnCommand() string {
 	if err != nil || exe == "" {
 		return "nowt"
 	}
+	// After a local rebuild the running exe was renamed to nowt-YYYYMMDD-HHMMSS.exe; the
+	// canonical name is the freshly built binary, so prefer it for `nowt mcp ...` commands.
+	if canon := canonicalExePath(exe); canon != "" {
+		exe = canon
+	}
 	if strings.ContainsAny(exe, " \t\"") {
 		return `"` + exe + `"`
 	}
 	return exe
+}
+
+// canonicalExePath maps a timestamped rebuild backup (nowt-20260101-120000.exe) to the
+// sibling nowt.exe if it exists; otherwise returns "".
+func canonicalExePath(exe string) string {
+	base := filepath.Base(exe)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	// stem ends with -YYYYMMDD-HHMMSS (16 chars incl. both dashes)
+	if len(stem) < 17 {
+		return ""
+	}
+	tail := stem[len(stem)-16:]
+	if tail[0] != '-' {
+		return ""
+	}
+	for i, ch := range tail[1:] {
+		if i == 8 {
+			if ch != '-' {
+				return ""
+			}
+			continue
+		}
+		if ch < '0' || ch > '9' {
+			return ""
+		}
+	}
+	canon := filepath.Join(filepath.Dir(exe), stem[:len(stem)-16]+ext)
+	if _, err := os.Stat(canon); err != nil {
+		return ""
+	}
+	return canon
 }
 
 // ContextBlock builds the <context>...\n</context>\n\n prefix prepended to the first user message.

@@ -176,3 +176,28 @@ func containsAll(s string, subs ...string) bool {
 	}
 	return true
 }
+
+func TestCanonicalExePathResolvesRebuildBackup(t *testing.T) {
+	dir := t.TempDir()
+	canon := filepath.Join(dir, "nowt.exe")
+	if err := os.WriteFile(canon, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(dir, "nowt-20260101-120000.exe")
+	if err := os.WriteFile(backup, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := canonicalExePath(backup); got != canon {
+		t.Fatalf("expected backup path to resolve to %q, got %q", canon, got)
+	}
+	// A normal exe path is left alone (returns "").
+	if got := canonicalExePath(canon); got != "" {
+		t.Fatalf("expected canonical path to return empty, got %q", got)
+	}
+	// A timestamped name whose canonical sibling is missing returns "".
+	orphan := filepath.Join(dir, "nowt-20260101-120000.bak.exe")
+	_ = os.Remove(canon)
+	if got := canonicalExePath(orphan); got != "" {
+		t.Fatalf("expected missing canonical to return empty, got %q", got)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"nowt/internal/attachments"
 	"nowt/internal/auth"
 	"nowt/internal/connections"
 	"nowt/internal/export"
@@ -66,6 +67,8 @@ var BuiltinSlashCommands = []SlashCommandSpec{
 	{Name: "build", Description: "Switch from Plan Mode back to Build Mode", BusyOK: true},
 	{Name: "backend", Description: "Switch agent backend (/backend [status | native | opencode [url]])", BusyOK: true},
 	{Name: "update", Description: "Check for and install the latest Nowt release (/update check | force)", BusyOK: true},
+	{Name: "paste", Description: "Attach an image from the clipboard (Ctrl+V / Alt+V)", BusyOK: true},
+	{Name: "rebuild", Description: "Rebuild nowt from the local source tree (renames running exe, applies on restart)", BusyOK: true},
 	{Name: "help", Description: "Show keyboard shortcuts & slash commands", BusyOK: true},
 	{Name: "quit", Description: "Exit Nowt", BusyOK: true},
 }
@@ -182,6 +185,21 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 
 	case "backend":
 		return m.handleBackendCommand(args)
+
+	case "paste":
+		if m.Input.ImageCount() >= attachments.ImagesMax {
+			return m.showToast(fmt.Sprintf("Image limit reached (%d)", attachments.ImagesMax), false, 2*time.Second)
+		}
+		return m.clipboardImageCmd()
+
+	case "rebuild":		if m.Backend != nil {
+			m.Doc.AppendNotice("Rebuild applies to the native nowt binary; the OpenCode backend runs its own process.", false)
+			m.followBottom()
+			return nil
+		}
+		m.Doc.AppendNotice("Rebuilding nowt from source (renaming running exe)…", true)
+		m.followBottom()
+		return m.runRebuildCmd()
 
 	case "update":
 		sub := strings.ToLower(strings.TrimSpace(args))

@@ -97,10 +97,11 @@ type copiedMsg struct {
 }
 
 type imagePastedMsg struct {
-	Data []byte
-	MIME string
-	Name string
-	Err  error
+	Data   []byte
+	MIME   string
+	Name   string
+	Err    error
+	Silent bool // empty-paste fallback: stay quiet when there is no image
 }
 
 type pathAttachedMsg struct {
@@ -137,6 +138,11 @@ type selfUpdateDoneMsg struct {
 	Res       *fhruntime.UpdateResult
 	CheckOnly bool
 	Err       error
+}
+
+type rebuildDoneMsg struct {
+	Res *fhruntime.RebuildResult
+	Err error
 }
 
 type Model struct {
@@ -203,6 +209,8 @@ type Model struct {
 	CopyToastOK    bool
 	CopyToastUntil time.Time
 	pendingSteer   []string
+	pasteOpen       bool
+	pasteGotText    bool
 
 	program         *tea.Program
 	quitting        bool
@@ -359,6 +367,15 @@ func (m *Model) checkForUpdateCmd() tea.Cmd {
 	}
 }
 
+func (m *Model) runRebuildCmd() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		res, err := fhruntime.RebuildSelf(ctx, fhruntime.SelfUpdateOptions{})
+		return rebuildDoneMsg{Res: res, Err: err}
+	}
+}
+
 func (m *Model) runSelfUpdateCmd(checkOnly, force bool) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -505,6 +522,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case imagePastedMsg:
 		if msg.Err != nil {
+			if msg.Silent {
+				return m, nil
+			}
 			m.Doc.AppendNotice("Clipboard image error: "+msg.Err.Error(), false)
 			m.followBottom()
 			return m, nil
@@ -614,8 +634,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case selfUpdateDoneMsg:
-		switch {
+	case rebuildDoneMsg:
+		if msg.Err != nil {
+			m.Doc.AppendNotice("Rebuild failed: "+msg.Err.Error(), false)
+		} else if msg.Res != nil {
+			m.Doc.AppendNotice(fmt.Sprintf("Rebuilt nowt (%s). Previous binary kept at %s. Restart nowt to run the new build.", msg.Res.NewPath, msg.Res.BackupPath), true)
+		}
+		m.followBottom()
+		return m, nil
+
+	case selfUpdateDoneMsg:		switch {
 		case msg.Err != nil:
 			m.Doc.AppendNotice("Update failed: "+msg.Err.Error(), false)
 		case msg.Res == nil:
@@ -650,7 +678,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleMouse(msg)
 
 	case tea.PasteMsg:
+		if msg.Content != "" {
+			m.pasteGotText = true
+		}
 		return m.handlePaste(msg.Content)
+
+	case tea.PasteStartMsg:
+		m.pasteOpen = true
+		m.pasteGotText = false
+		return m, nil
+
+	case tea.PasteEndMsg:
+		wasOpen := m.pasteOpen
+		m.pasteOpen = false
+		// Windows Terminal turns Ctrl+V into a bracketed paste; when the clipboard holds
+		// an image there is no text between start and end. Attach the clipboard image.
+		if wasOpen && !m.pasteGotText && runtime.GOOS == "windows" && m.Modal == nil && !m.SearchMode && !m.Input.HistSearchActive {
+			return m, m.clipboardImageCmdQuiet()
+		}
+		return m, nil
 
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
@@ -1154,8 +1200,38 @@ func highlightStyledSelection(styled, plain string, rowIdx, sY, sX, eY, eX int, 
 	return xansi.Cut(styled, 0, start) + selStyle.Render(string(runes[start:end])) + xansi.Cut(styled, end, total), true
 }
 
+// clipboardImageCmd reads an image from the OS clipboard asynchronously and prepares it
+// for the composer. Shared by the Ctrl+V binding and the Windows empty-paste fallback.
+func (m *Model) clipboardImageCmd() tea.Cmd { return m.clipboardImageCmdMode(false) }
+
+// clipboardImageCmdQuiet is the empty-paste fallback: it stays silent when the clipboard
+// holds no image (e.g. a real copy of nothing), so it never spams a notice.
+func (m *Model) clipboardImageCmdQuiet() tea.Cmd { return m.clipboardImageCmdMode(true) }
+
+func (m *Model) clipboardImageCmdMode(silent bool) tea.Cmd {
+	budget := attachments.Budget(m.Agent.Cfg)
+	return func() tea.Msg {
+		imgData, clipName, err := platform.ReadClipboardImage()
+		if err != nil {
+			return imagePastedMsg{Err: err, Silent: silent}
+		}
+		if clipName == "" {
+			clipName = "clipboard"
+		}
+		prep, mime, err := attachments.Prepare(imgData, clipName, budget)
+		if err != nil {
+			return imagePastedMsg{Err: err, Silent: silent}
+		}
+		return imagePastedMsg{Data: prep, MIME: mime, Name: clipName}
+	}
+}
 func (m *Model) handlePaste(content string) (tea.Model, tea.Cmd) {
 	if content == "" {
+		// Windows Terminal intercepts Ctrl+V and sends an empty bracketed paste when the
+		// clipboard holds an image (no text). Treat that as "attach the clipboard image".
+		if runtime.GOOS == "windows" && m.Modal == nil && !m.SearchMode && !m.Input.HistSearchActive {
+			return m, m.clipboardImageCmdQuiet()
+		}
 		return m, nil
 	}
 	norm := strings.ReplaceAll(strings.ReplaceAll(content, "\r\n", "\n"), "\r", "\n")
@@ -1423,25 +1499,11 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.Input.UpdateHistorySearch()
 		return m, nil
 
-	case "ctrl+v":
+	case "ctrl+v", "ctrl+shift+v", "alt+v":
 		if m.Input.ImageCount() >= attachments.ImagesMax {
 			return m, m.showToast(fmt.Sprintf("Image limit reached (%d)", attachments.ImagesMax), false, 2*time.Second)
 		}
-		budget := attachments.Budget(m.Agent.Cfg)
-		return m, func() tea.Msg {
-			imgData, clipName, err := platform.ReadClipboardImage()
-			if err != nil {
-				return imagePastedMsg{Err: err}
-			}
-			if clipName == "" {
-				clipName = "clipboard"
-			}
-			prep, mime, err := attachments.Prepare(imgData, clipName, budget)
-			if err != nil {
-				return imagePastedMsg{Err: err}
-			}
-			return imagePastedMsg{Data: prep, MIME: mime, Name: clipName}
-		}
+		return m, m.clipboardImageCmd()
 
 	case "ctrl+g":
 		tmp, err := os.CreateTemp("", "nowt-draft-*.md")
