@@ -183,6 +183,7 @@ type Model struct {
 	SessionTitle      string
 	QueuedPrompts     []queuedPrompt
 	queuePanelRows     []string
+	queuePanelItems    []int
 	BarKind       string
 	MaxLineWidth  int
 	ShowAllModels bool
@@ -2255,9 +2256,14 @@ func (m *Model) termTitle() string {
 	if m.PlanMode {
 		base = "nowt (plan)"
 	}
-	if m.Busy {
-		base = "● " + base
+	prefix := ""
+	switch {
+	case m.waitingForInput():
+		prefix = "❓ "
+	case m.Busy:
+		prefix = "⏳ "
 	}
+	base = prefix + base
 	if sid := m.activeSessionID(); sid != "" {
 		base += " · " + sid
 	}
@@ -2267,6 +2273,36 @@ func (m *Model) termTitle() string {
 	return base
 }
 
+// waitingForInput reports whether a modal is asking the user something (permission
+// prompt, question or form), so status and title can show the blocked state.
+func (m *Model) waitingForInput() bool {
+	if m.Modal == nil || m.quitting {
+		return false
+	}
+	switch m.Modal.Kind {
+	case ModalAsk, ModalSecret, ModalConfirm, ModalSelect:
+		return true
+	}
+	return false
+}
+
+// blockedKind maps the open modal to the OSC 7501 blocked kind.
+func (m *Model) blockedKind() tea.ProgramStatusKind {
+	if m.Modal == nil {
+		return ""
+	}
+	if m.Modal.ID == "permission" {
+		return tea.ProgramStatusKindPermission
+	}
+	switch m.Modal.Kind {
+	case ModalAsk, ModalSecret:
+		return tea.ProgramStatusKindQuestion
+	case ModalConfirm, ModalSelect:
+		return tea.ProgramStatusKindQuestion
+	}
+	return ""
+}
+
 func (m *Model) termProgramStatus() *tea.ProgramStatus {
 	st := m.lastTermState
 	if st == "" {
@@ -2274,8 +2310,19 @@ func (m *Model) termProgramStatus() *tea.ProgramStatus {
 	}
 	msg := ""
 	if m.quitting {
-		if st == tea.ProgramStateWorking {
+		if st == tea.ProgramStateWorking || st == tea.ProgramStateBlocked {
 			st = tea.ProgramStateIdle
+		}
+	} else if kind := m.blockedKind(); kind != "" {
+		if m.Modal != nil && m.Modal.Title != "" {
+			msg = m.Modal.Title
+		}
+		return &tea.ProgramStatus{
+			State:   tea.ProgramStateBlocked,
+			App:     "nowt",
+			Kind:    kind,
+			Title:   m.termTitle(),
+			Message: msg,
 		}
 	} else if m.Busy {
 		st = tea.ProgramStateWorking

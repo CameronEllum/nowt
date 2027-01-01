@@ -1151,7 +1151,7 @@ func TestPlanModeToggleCommandsAndHerdrOSC7501(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "test-key")
 	m.submitMessage("inspect repo", nil)
 	vWork := m.View()
-	if vWork.WindowTitle != "● nowt (plan) · "+filepath.Base(ag.Root) || vWork.ProgramStatus == nil || vWork.ProgramStatus.State != tea.ProgramStateWorking {
+	if vWork.WindowTitle != "⏳ nowt (plan) · "+filepath.Base(ag.Root) || vWork.ProgramStatus == nil || vWork.ProgramStatus.State != tea.ProgramStateWorking {
 		t.Fatalf("unexpected working view metadata: title=%q status=%+v", vWork.WindowTitle, vWork.ProgramStatus)
 	}
 	if seq := xansi.SetProgramStatus(*vWork.ProgramStatus); !strings.Contains(seq, "\x1b]7501;") || !strings.Contains(seq, "state=working") || !strings.Contains(seq, "app=nowt") {
@@ -2465,5 +2465,94 @@ func TestMetaClicksWorkWhileBusyAndWithJitter(t *testing.T) {
 	_, _ = m.Update(tea.MouseReleaseMsg{X: x + 1, Y: metaY, Button: tea.MouseNone})
 	if m.Modal == nil || m.Modal.ID != "model" {
 		t.Fatalf("expected jittered click on model to open modal, got %+v", m.Modal)
+	}
+}
+func TestWaitingModalBlocksStatusAndTitle(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 100, 30
+
+	// Idle: no emoji, idle state.
+	v := m.View()
+	if v.ProgramStatus == nil || v.ProgramStatus.State != tea.ProgramStateIdle {
+		t.Fatalf("expected idle status, got %+v", v.ProgramStatus)
+	}
+	if strings.HasPrefix(v.WindowTitle, string(rune(0x23F3))) || strings.HasPrefix(v.WindowTitle, string(rune(0x2753))) {
+		t.Fatalf("expected no state emoji when idle, got %q", v.WindowTitle)
+	}
+
+	// Busy: hourglass prefix and working state.
+	m.Busy = true
+	m.Activity = "Thinking"
+	v = m.View()
+	if !strings.HasPrefix(v.WindowTitle, string(rune(0x23F3))+" ") {
+		t.Fatalf("expected hourglass busy title, got %q", v.WindowTitle)
+	}
+	if v.ProgramStatus == nil || v.ProgramStatus.State != tea.ProgramStateWorking {
+		t.Fatalf("expected working status, got %+v", v.ProgramStatus)
+	}
+
+	// Permission modal: blocked status with permission kind and question-mark title.
+	m.Modal = NewSelectModal("permission", "Permission requested", "Run command?", []SelectOption{{ID: "once", Label: "Allow once"}}, false, nil)
+	v = m.View()
+	if v.ProgramStatus == nil || v.ProgramStatus.State != tea.ProgramStateBlocked || v.ProgramStatus.Kind != tea.ProgramStatusKindPermission {
+		t.Fatalf("expected blocked/permission status, got %+v", v.ProgramStatus)
+	}
+	if !strings.HasPrefix(v.WindowTitle, string(rune(0x2753))+" ") {
+		t.Fatalf("expected question-mark waiting title, got %q", v.WindowTitle)
+	}
+	seq := xansi.SetProgramStatus(*v.ProgramStatus)
+	if !strings.Contains(seq, "state=blocked") || !strings.Contains(seq, "kind=permission") {
+		t.Fatalf("expected blocked=permission OSC 7501 sequence, got %q", seq)
+	}
+
+	// A plain ask modal is a blocked question.
+	m.Modal = NewAskModal("rename", "Rename session", "New title", "", false, nil)
+	v = m.View()
+	if v.ProgramStatus.State != tea.ProgramStateBlocked || v.ProgramStatus.Kind != tea.ProgramStatusKindQuestion {
+		t.Fatalf("expected blocked/question status, got %+v", v.ProgramStatus)
+	}
+
+	// Closing the modal returns to working (still busy) then idle.
+	m.Modal = nil
+	if st := m.View().ProgramStatus; st == nil || st.State != tea.ProgramStateWorking {
+		t.Fatalf("expected working after modal closes, got %+v", st)
+	}
+	m.Busy = false
+	if st := m.View().ProgramStatus; st == nil || st.State != tea.ProgramStateIdle {
+		t.Fatalf("expected idle after turn, got %+v", st)
+	}
+}
+
+func TestQueuePanelShowsFullPromptWrapped(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 60, 30
+	m.Busy = true
+
+	long := "first part of the queued prompt " + strings.Repeat("word ", 24) + "tailendmarker"
+	m.queuePrompt(long, nil)
+	rows := m.renderQueuePanel()
+	if len(rows) < 3 {
+		t.Fatalf("expected the long prompt to wrap over multiple panel rows, got %d: %v", len(rows), rows)
+	}
+	joined := xansi.Strip(strings.Join(rows, " "))
+	if !strings.Contains(joined, "first part of the queued prompt") || !strings.Contains(joined, "tailendmarker") {
+		t.Fatalf("expected whole prompt visible in panel, got:\n%s", joined)
+	}
+	for _, r := range rows {
+		if w := xansi.StringWidth(r); w > m.Width {
+			t.Fatalf("panel row exceeded width %d (%d): %q", m.Width, w, r)
+		}
+	}
+	// Continuation rows still map to the prompt item for clicks.
+	if _, ok := m.queuePanelHit(len(rows) - 1); !ok {
+		t.Fatalf("expected last continuation row to map to a queued item")
 	}
 }

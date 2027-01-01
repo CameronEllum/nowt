@@ -11,20 +11,41 @@ import (
 // Each row is " 1. <truncated text>  [Enter to send now]"; clicking a row opens a modal
 // with the full message and options to send it immediately or remove it.
 
-// renderQueuePanel returns the panel rows shown above the composer rule, or nil when empty.
+// renderQueuePanel returns the panel rows shown above the composer rule, or nil when
+// empty. Each queued prompt is wrapped to the full available width so the whole message
+// is visible in the panel (continuation rows are indented and click the same item).
 func (m *Model) renderQueuePanel() []string {
 	if len(m.QueuedPrompts) == 0 {
 		return nil
 	}
 	p := m.Palette
-	out := make([]string, 0, len(m.QueuedPrompts)+1)
-	header := " Queued (" + fmt.Sprintf("%d", len(m.QueuedPrompts)) + ")"
-	out = append(out, StyleFGBold(p.Code).Render(header))
-	for i, qp := range m.QueuedPrompts {
-		label := truncateLabel(strings.ReplaceAll(qp.Text, "\n", " "), 60)
-		row := fmt.Sprintf(" %d. %s", i+1, label)
-		out = append(out, StyleFG(p.Text).Render(row))
+	width := m.Width
+	if width < 20 {
+		width = 20
 	}
+	out := make([]string, 0, len(m.QueuedPrompts)+1)
+	rowItem := make([]int, 0, len(m.QueuedPrompts)+1)
+	header := fmt.Sprintf(" Queued (%d)", len(m.QueuedPrompts))
+	out = append(out, StyleFGBold(p.Code).Render(header))
+	rowItem = append(rowItem, -1)
+	for i, qp := range m.QueuedPrompts {
+		prefix := fmt.Sprintf(" %d. ", i+1)
+		cont := strings.Repeat(" ", len(prefix))
+		avail := width - len(prefix) - 1
+		if avail < 10 {
+			avail = 10
+		}
+		text := strings.TrimRight(strings.ReplaceAll(qp.Text, "\r\n", "\n"), "\n")
+		for li, ln := range WrapText(text, avail) {
+			if li == 0 {
+				out = append(out, StyleFG(p.Text).Render(prefix+ln))
+			} else {
+				out = append(out, StyleFG(p.Text).Render(cont+ln))
+			}
+			rowItem = append(rowItem, i)
+		}
+	}
+	m.queuePanelItems = rowItem
 	return out
 }
 
@@ -85,12 +106,16 @@ func (m *Model) removeQueued(idx int) {
 }
 
 // queuePanelHit returns the queued-prompt index for a screen row (relative to the
-// panel's top) or 0.
+// panel's top), using the row->item map built by renderQueuePanel.
 func (m *Model) queuePanelHit(panelRow int) (int, bool) {
-	if panelRow <= 0 || panelRow > len(m.QueuedPrompts) {
+	if panelRow < 0 || panelRow >= len(m.queuePanelItems) {
 		return 0, false
 	}
-	return panelRow - 1, true
+	idx := m.queuePanelItems[panelRow]
+	if idx < 0 || idx >= len(m.QueuedPrompts) {
+		return 0, false
+	}
+	return idx, true
 }
 
 // queuePlainRows returns the stripped text for each queued-panel row for selection.
