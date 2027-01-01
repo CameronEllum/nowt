@@ -559,7 +559,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			note = msg.Err.Error()
 		}
 		m.Doc.AppendTurnClose(dur, ok, note)
-		if m.Snaps != nil && m.Snaps.Disabled == "" {
+		if m.Snaps != nil && m.Snaps.Disabled == "" && m.backendCaps().SupportsUndo {
 			prev := m.lastSnap
 			ch := make(chan struct{})
 			m.lastSnap = ch
@@ -2077,6 +2077,10 @@ func (m *Model) toggleBusyMode() tea.Cmd {
 }
 
 func (m *Model) setPlanMode(on bool, source string) tea.Cmd {
+	if m.Backend != nil && !m.backendCaps().SupportsPlanMode {
+		m.backendFeatureNotice("Plan mode")
+		return nil
+	}
 	m.PlanMode = on
 	if m.Backend != nil {
 		b := m.Backend

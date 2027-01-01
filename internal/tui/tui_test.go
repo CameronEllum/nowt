@@ -1359,10 +1359,14 @@ type fakeBackend struct {
 	shortID string
 	evCh    chan backend.Event
 	replied chan string
+	caps    backend.Capabilities
 }
 
 func (f *fakeBackend) Name() string { return f.name }
 func (f *fakeBackend) Capabilities() backend.Capabilities {
+	if f.caps != (backend.Capabilities{}) {
+		return f.caps
+	}
 	return backend.Capabilities{SupportsPermissions: true, SupportsModels: true}
 }
 func (f *fakeBackend) Events() <-chan backend.Event { return f.evCh }
@@ -2174,4 +2178,64 @@ func writeTestPNGFile(t *testing.T, dir, name string) string {
 		t.Fatalf("write png: %v", err)
 	}
 	return p
+}
+func TestBackendCapabilitiesGateNativeOnlyCommands(t *testing.T) {
+	t.Setenv("NOWT_HOME", t.TempDir())
+	ag := fhruntime.NewAgent(t.TempDir())
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 120, 30
+
+	// Native has every capability.
+	caps := m.backendCaps()
+	if !caps.SupportsUndo || !caps.SupportsContextEdit || !caps.SupportsPlanMode {
+		t.Fatalf("expected native caps to allow all native features, got %+v", caps)
+	}
+
+	// OpenCode-style backend declares no undo/context-edit.
+	fb := &fakeBackend{name: "opencode", shortID: "moor-9x", evCh: make(chan backend.Event, 8), replied: make(chan string, 1)}
+	m.attachBackend(fb, "http://127.0.0.1:28894")
+	defer m.detachBackend()
+
+	caps = m.backendCaps()
+	if caps.SupportsUndo || caps.SupportsContextEdit {
+		t.Fatalf("expected backend caps to disallow undo/context edit, got %+v", caps)
+	}
+
+	// /undo refuses cleanly with a notice instead of touching snapshots.
+	m.handleSlashCommand("/undo")
+	doesNotSay := "not available on the opencode backend"
+	if !strings.Contains(m.Doc.PlainText(), doesNotSay) {
+		t.Fatalf("expected /undo to explain backend limitation, got:\n%s", m.Doc.PlainText())
+	}
+	// /context likewise refuses.
+	before := m.Doc.LineCount()
+	if _, err := os.Stat(filepath.Join(m.SessDir, "context.md")); err == nil {
+		t.Fatalf("expected context.md not created on backend")
+	}
+	m.handleSlashCommand("/context")
+	if m.Doc.LineCount() == before {
+		t.Fatalf("expected /context to emit a notice on backend")
+	}
+	// Rewind refuses (Esc Esc).
+	m.handleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m.handleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.Modal != nil {
+		t.Fatalf("expected rewind modal blocked on backend, got %+v", m.Modal)
+	}
+	// Plan mode refuses when the backend lacks SupportsPlanMode.
+	beforePlan := m.Doc.PlainText()
+	m.setPlanMode(true, "test")
+	if m.PlanMode {
+		t.Fatalf("expected PlanMode to stay false when backend lacks SupportsPlanMode")
+	}
+	if m.Doc.PlainText() == beforePlan || !strings.Contains(m.Doc.PlainText(), "Plan mode") {
+		t.Fatalf("expected notice explaining plan mode is unavailable, got:\n%s", m.Doc.PlainText())
+	}
+	// With SupportsPlanMode declared, plan mode is forwarded instead of refused.
+	fb.caps = backend.Capabilities{SupportsPermissions: true, SupportsModels: true, SupportsPlanMode: true}
+	if m.backendCaps().SupportsPlanMode != true {
+		t.Fatalf("expected fake backend caps override to report SupportsPlanMode")
+	}
 }

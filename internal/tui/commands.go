@@ -522,6 +522,10 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		return nil
 
 	case "undo":
+		if !m.backendCaps().SupportsUndo {
+			m.backendFeatureNotice("Undo")
+			return nil
+		}
 		if m.Snaps == nil || m.Snaps.Disabled != "" {
 			msg := "Snapshots are unavailable outside a git repository."
 			if m.Snaps != nil && m.Snaps.Disabled != "" {
@@ -690,6 +694,10 @@ func (m *Model) handleSlashCommand(raw string) tea.Cmd {
 		return nil
 
 	case "context":
+		if !m.backendCaps().SupportsContextEdit {
+			m.backendFeatureNotice("Editing context.md")
+			return nil
+		}
 		p := filepath.Join(m.SessDir, "context.md")
 		if _, err := os.Stat(p); os.IsNotExist(err) {
 			_ = os.WriteFile(p, []byte("# Context\n"), 0o644)
@@ -1814,6 +1822,10 @@ func toggleSessionFlag(sessDir, key string) {
 }
 
 func (m *Model) openRewindModal() tea.Cmd {
+	if !m.backendCaps().SupportsUndo {
+		m.backendFeatureNotice("Rewind")
+		return nil
+	}
 	if m.Busy {
 		m.Doc.AppendNotice("Stop the current turn before rewinding.", false)
 		return nil

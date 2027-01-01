@@ -54,6 +54,27 @@ func (m *Model) detachBackend() {
 	m.BackendUsage = backendUsage{}
 }
 
+// backendCaps reports the active backend capabilities. Native (nil backend) supports everything.
+func (m *Model) backendCaps() backend.Capabilities {
+	if m.Backend == nil {
+		return backend.Capabilities{SupportsUndo: true, SupportsContextEdit: true, SupportsPlanMode: true, SupportsPermissions: true, SupportsModels: true, SupportsSteer: true, SupportsQueue: true, SupportsDiff: true}
+	}
+	return m.Backend.Capabilities()
+}
+
+// backendFeatureNotice reports why a native-only feature is unavailable on this backend.
+func (m *Model) backendFeatureNotice(feature string) {
+	name := m.BackendName
+	if name == "" && m.Backend != nil {
+		name = m.Backend.Name()
+	}
+	if name == "" {
+		name = "current"
+	}
+	m.Doc.AppendNotice(fmt.Sprintf("%s is not available on the %s backend (native-only).", feature, name), false)
+	m.followBottom()
+}
+
 func (m *Model) replayBackendTimeline(entries []backend.TimelineEntry) {
 	m.TurnCount = 0
 	for _, e := range entries {
