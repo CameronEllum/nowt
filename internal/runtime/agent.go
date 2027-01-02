@@ -70,6 +70,9 @@ type Agent struct {
 	Steerable       bool
 	LogToStderr     bool
 
+	// UserInput is the host-side question store behind request_user_input. Nil keeps the tool off the wire (e.g. headless).
+	UserInput *Questions
+
 	// SummaryFailed is set when CompactContext could not produce a summary for the last turn. It
 	// drives the same-turn context_full retry (meta.retry_compaction), mirroring FreeHand.
 	SummaryFailed bool
@@ -446,9 +449,12 @@ func (a *Agent) LoadPrompt() {
 	} else {
 		text = strings.ReplaceAll(text, "{image_part}", "an input_image part")
 	}
-	if !a.Shell.IsPOSIX() {
-		text = strings.ReplaceAll(text, "Tool: bash.", a.Shell.PromptLine())
+	toolLine := a.Shell.PromptLine()
+	if a.userInputEnabled(toolLine) {
+		toolLine = strings.Replace(toolLine, "Tool: ", "Tools: ", 1)
+		toolLine = strings.TrimSuffix(toolLine, ".") + ", request_user_input."
 	}
+	text = strings.ReplaceAll(text, "Tool: bash.", toolLine)
 	if CfgBool(a.Cfg, "progress_updates", false) {
 		text = strings.TrimRight(text, "\n") + "\n" + ProgressPrompt
 	}
@@ -472,6 +478,23 @@ func (a *Agent) LoadPrompt() {
 			},
 		},
 	}
+	if a.userInputEnabled("") {
+		a.Tools = append(a.Tools, QuestionSpec)
+	}
+}
+
+// userInputEnabled mirrors FreeHand's _user_input_enabled: the interactive host
+// installed a question store and the config has not turned the tool off.
+func (a *Agent) userInputEnabled(_ string) bool {
+	if a.UserInput == nil {
+		return false
+	}
+	if v, ok := a.Cfg["request_user_input"]; ok {
+		if b, isBool := v.(bool); isBool && !b {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *Agent) SaveMeta() {
@@ -731,6 +754,10 @@ func (a *Agent) submit(ctx context.Context, prefix, text string, images []map[st
 		a.Meta["retry_compaction"] = true
 	}
 	a.stateMu.Unlock()
+	if a.UserInput != nil {
+		// FreeHand's questions.finish_turn: unanswered requests expire when the turn ends.
+		a.UserInput.FinishTurn()
+	}
 	if status == "context_full" {
 		a.Journal("turn_end", map[string]any{"status": status, "summary": summary, "retry_compaction": a.SummaryFailed})
 	} else if status == "error" {
@@ -1113,6 +1140,13 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool, retrySummary bool
 				result, cancelled = a.runShellTool(ctx, args, k+1)
 				if cancelled {
 					return "interrupted", ""
+				}
+			} else if call.Name == "request_user_input" && a.userInputEnabled("") {
+				out, qErr := a.UserInput.Call(ctx, args, false)
+				if qErr != nil {
+					result = "request_user_input: the tool call failed (ValueError: " + qErr.Error() + ")"
+				} else {
+					result = out
 				}
 			} else {
 				result = fmt.Sprintf("unknown tool %s", call.Name)

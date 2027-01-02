@@ -241,6 +241,11 @@ type Model struct {
 	tuiLock           *platform.FileLock
 	titleRequested    bool
 	ctxPending        bool
+
+	// request_user_input modal state: the group being asked, its question index and answers so far.
+	questionReqID   string
+	questionIndex   int
+	questionAnswers []string
 }
 
 func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
@@ -298,6 +303,7 @@ func NewModel(sessDir, cwd string, ag *fhruntime.Agent) *Model {
 		lastTermState:     tea.ProgramStateIdle,
 	}
 	m.ctxPending = len(ag.Items) == 0
+	m.attachUserInput()
 	m.syncDocWidths(false)
 	m.Doc.CommandLevel = cmdLvl
 	m.Doc.ExpandAll = cmdLvl == CommandsExpanded
@@ -419,6 +425,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case submitInitialMsg:
 		return m, m.submitMessage(msg.Text, nil)
+
+	case questionsChangedMsg:
+		m.maybeOpenQuestions()
+		return m, nil
 
 	case tea.WindowSizeMsg:
 		m.Width = msg.Width
@@ -778,6 +788,11 @@ func (m *Model) handleAgentEvent(kind string, data map[string]any) {
 			}
 		}
 		m.Activity = act
+		if tool == "request_user_input" {
+			// The model is asking; open the question modal on the next frame (the
+			// runtime store already holds the pending group by the time the tool runs).
+			m.maybeOpenQuestions()
+		}
 		if txt := strings.TrimSpace(m.StreamReply.String()); txt != "" {
 			m.Doc.AppendReply(txt)
 			m.resetStreamCache()

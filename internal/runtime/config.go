@@ -112,6 +112,7 @@ func DefaultConfig() map[string]any {
 		"prompt_cache_key":             true,
 		"status_line":                  true,
 		"progress_updates":             false,
+		"request_user_input":           true,
 		"notify_sound":                 false,
 		"notify_sound_volume":          50,
 		"notify_sound_style":           "still",

@@ -17,7 +17,7 @@ richer `gitflow.py`/`workbench.py`/`connections.py` (nowt's simpler versions).
 
 ## 6. `request_user_input` tool (FreeHand `questions.py`)
 
-Status: not started. Highest functional gap.
+Status: DONE (v0.2.13). `internal/runtime/questions.go` (spec + Questions store), `internal/tui/questions.go` (modal chain host), Agent.UserInput wiring (prompt line `Tools: bash, request_user_input.`, tool spec, dispatch, finish_turn expiry), `request_user_input` config flag (default true). Control-server/web question UI is not wired yet.
 
 Background. FreeHand offers the model a `request_user_input` function (Responses
 function schema, `strict: false`). The model sends one to three short questions in

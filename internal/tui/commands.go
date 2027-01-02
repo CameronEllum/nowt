@@ -1691,6 +1691,7 @@ func (m *Model) switchSession(sessDir string) tea.Cmd {
 	m.Agent = ag
 	m.Agent.Observer = m.agentObserver()
 	m.ctxPending = len(ag.Items) == 0
+	m.attachUserInput()
 	m.slashCompsValid = false
 	m.cachedCtxModel = ""
 	m.resetStreamCache()
