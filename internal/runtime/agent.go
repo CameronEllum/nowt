@@ -69,6 +69,13 @@ type Agent struct {
 	Steerable       bool
 	LogToStderr     bool
 
+	// SummaryFailed is set when CompactContext could not produce a summary for the last turn. It
+	// drives the same-turn context_full retry (meta.retry_compaction), mirroring FreeHand.
+	SummaryFailed bool
+	// SummaryKey fingerprints the last summary request (FreeHand's _summary_key); saved as
+	// meta.rejected_compaction when the service rejects the compacted transcript.
+	SummaryKey string
+
 	Notes []string
 
 	// Optional external hooks / gates / listeners
@@ -635,7 +642,7 @@ func (a *Agent) Run(ctx context.Context) (int, error) {
 		a.Journal("user", map[string]any{"text": taskText})
 		a.SaveTranscript(true)
 	}
-	status, summary := a.RunTurn(ctx, false)
+	status, summary := a.RunTurn(ctx, false, false)
 	a.finish(status, summary)
 	if status == "error" || status == "stopped_usage_limit" {
 		return 1, nil
@@ -698,7 +705,11 @@ func (a *Agent) submit(ctx context.Context, prefix, text string, images []map[st
 	a.SetMeta("status", "running")
 	a.SaveTranscript(true)
 
-	status, summary := a.RunTurn(ctx, true)
+	retrySummary, _ := a.MetaValue("retry_compaction").(bool)
+	a.stateMu.Lock()
+	delete(a.Meta, "retry_compaction")
+	a.stateMu.Unlock()
+	status, summary := a.RunTurn(ctx, true, retrySummary)
 	if status == "interrupted" {
 		if onCancel != nil {
 			onCancel()
@@ -715,8 +726,13 @@ func (a *Agent) submit(ctx context.Context, prefix, text string, images []map[st
 		a.Meta["status"] = status
 		a.Meta["finish_summary"] = summary
 	}
+	if status == "context_full" && a.SummaryFailed {
+		a.Meta["retry_compaction"] = true
+	}
 	a.stateMu.Unlock()
-	if status == "error" {
+	if status == "context_full" {
+		a.Journal("turn_end", map[string]any{"status": status, "summary": summary, "retry_compaction": a.SummaryFailed})
+	} else if status == "error" {
 		a.Journal("turn_end", map[string]any{"status": status, "summary": summary})
 	}
 	a.SaveMeta()
@@ -770,10 +786,49 @@ func (a *Agent) SwitchAPI(model, providerName string, settings map[string]any) e
 	return nil
 }
 
-func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) {
+// contextFullSummary is FreeHand's _context_full message wording.
+func (a *Agent) contextFullSummary() string {
+	window := ""
+	if cw := CfgInt(a.Cfg, "context_window", 0); cw > 0 {
+		window = fmt.Sprintf(" of %s", commaInt(cw))
+	}
+	tokens := int(jsonFloat(a.MetaValue("last_context_tokens")))
+	return fmt.Sprintf("the context no longer fits the model's window%s tokens (last request: %s tokens before this turn)",
+		window, commaInt(tokens))
+}
+
+// commaInt formats an int with thousands separators (1,048,576).
+func commaInt(n int) string {
+	s := fmt.Sprintf("%d", n)
+	neg := strings.HasPrefix(s, "-")
+	if neg {
+		s = s[1:]
+	}
+	var b strings.Builder
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(c)
+	}
+	if neg {
+		return "-" + b.String()
+	}
+	return b.String()
+}
+type compactionRollback struct {
+	items         []json.RawMessage
+	editedPending bool
+}
+
+// RunTurn runs the model/tool loop until a reply or stop condition. retrySummary forces a
+// compaction before the next call (used when a previous turn ended context_full after a
+// failed summary), mirroring FreeHand's run_turn(retry_summary=True).
+func (a *Agent) RunTurn(ctx context.Context, interactive bool, retrySummary bool) (string, string) {
 	startTurn := a.metaInt("turn")
 	emptyReplies := 0
-	overflowCompacted := false
+	var rollback *compactionRollback
+	a.SummaryFailed = false
 	var reminder *Reminder
 	if CfgBool(a.Cfg, "progress_updates", false) {
 		reminder = NewReminder()
@@ -818,8 +873,18 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 		}
 
 		a.addMetaInt("turn", 1)
-		if !overflowCompacted {
-			a.CompactContext(ctx, false)
+		if rollback == nil {
+			before := &compactionRollback{items: append([]json.RawMessage(nil), a.Items...), editedPending: a.EditedPending}
+			if retrySummary {
+				// A manual retry must not resend a known oversized request if the summary fails again.
+				retrySummary = false
+				if !a.CompactContext(ctx, true) {
+					return "context_full", a.contextFullSummary()
+				}
+				rollback = before
+			} else if a.CompactContext(ctx, false) {
+				rollback = before
+			}
 			if maxCost := CfgFloat(a.Cfg, "max_cost_usd", 0); maxCost > 0 && a.metaFloat("cost_usd") >= maxCost {
 				return "stopped_max_cost", fmt.Sprintf("Stopped after reaching max_cost_usd=$%.2f.", maxCost)
 			}
@@ -859,14 +924,17 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 				}
 				// 2. Overflow compaction
 				if IsCompactionOverflow(me) {
-					if !overflowCompacted && a.CompactContext(ctx, true) {
-						overflowCompacted = true
+					if rollback == nil && a.CompactContext(ctx, true) {
+						rollback = &compactionRollback{items: append([]json.RawMessage(nil), a.Items...), editedPending: a.EditedPending}
 						continue
 					}
-					return "context_full", me.Error()
+					return "context_full", a.contextFullSummary()
+				}
+				if me.Status == 413 {
+					return "error", me.Error()
 				}
 				// 3. Transcript edit rejection rollback
-				if a.EditedPending && me.RejectsTranscriptEdit() {
+				if rollback == nil && a.EditedPending && me.RejectsTranscriptEdit() {
 					if lg, lgErr := os.ReadFile(a.LastGoodPath()); lgErr == nil {
 						if restored, pErr := ParseTranscriptItems(lg); pErr == nil {
 							a.Items = restored
@@ -907,13 +975,26 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 						continue
 					}
 				}
-				// 7. ChatGPT usage limit
+				// 7. The service rejected the compacted conversation: restore the original
+				// and remember the summary key so the same paid summary is not requested again.
+				if rollback != nil && me.RejectsTranscriptEdit() {
+					if k := a.SummaryKey; k != "" {
+						a.SetMeta("rejected_compaction", k)
+					}
+					a.Items = rollback.items
+					a.EditedPending = rollback.editedPending
+					a.Journal("transcript_revert", map[string]any{"reason": "compaction", "error": truncateStr(me.Body, 1500)})
+					a.SaveTranscript(false)
+					a.SaveMeta()
+					return "error", "The service rejected the compacted conversation. Restored the original and stopped to avoid repeated summary charges. " + me.Error()
+				}
+				// 8. ChatGPT usage limit
 				if me.Code == "subscription_sharing_usage_limit_exceeded" {
 					return "stopped_usage_limit", fmt.Sprintf("ChatGPT usage limit reached. Check usage at %s", auth.UsageURL)
 				}
-				// 8. Fallback context-full check
+				// 9. Fallback context-full check
 				if me.IsContextFull() {
-					return "context_full", me.Error()
+					return "context_full", a.contextFullSummary()
 				}
 				return "error", me.Error()
 			}
@@ -921,6 +1002,7 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 		}
 
 		a.EditedPending = false
+		delete(a.Meta, "rejected_compaction")
 		for _, steeredText := range resp.Steered {
 			a.Unqueue(steeredText)
 			a.Journal("user", map[string]any{"text": steeredText, "queued": true, "steered": true})
@@ -928,7 +1010,6 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool) (string, string) 
 		}
 
 		a.Account(resp)
-		overflowCompacted = false
 		if checkpoint != nil {
 			checkpoint["tokens"] = a.metaInt("last_context_tokens")
 			a.SetMeta("compaction_usage", checkpoint)

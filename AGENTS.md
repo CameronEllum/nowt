@@ -47,7 +47,9 @@ cannot overwrite a running binary).
 
 - `cmd/nowt/`: entry point. `internal/cli/`: argument parsing, subcommands, headless (`-p`).
 - `internal/runtime/`: the native agent loop (`agent.go`), providers (`provider_*.go`), compaction,
-  transcript, call traces, self-update (`update.go`) and local rebuild (`rebuild.go`).
+  transcript, call traces, self-update (`update.go`) and local rebuild (`rebuild.go`). Compaction is a port of FreeHand's `runtime/compaction.py`: keep prompts
+  (SYSTEM/FORMAT/SPLIT_FORMAT), the `<conversation>`/`<previous-summary>` wrappers, the rejected-summary
+  fingerprint and the same-turn retry flag in sync with upstream rather than rewording them.
 - `internal/tui/`: the Bubble Tea terminal UI - composer (`input.go`), transcript document
   (`logdoc.go`), markdown/math rendering (`theme.go`, `math.go`), slash commands (`commands.go`),
   modals (`modals.go`), mouse/selection and the main model (`app.go`), OpenCode backend bridge

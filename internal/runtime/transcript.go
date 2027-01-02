@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	ImageTokensEst     = 1500
+	ImageTokensEst     = 4800
 	ViewLabelChars     = 400
 	NoResultNote       = "[harness] this tool call has no result: the agent process stopped before it returned"
 	InterruptedToolMsg = "[interrupted by the user before this finished]"

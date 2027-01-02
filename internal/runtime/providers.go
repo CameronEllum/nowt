@@ -71,7 +71,8 @@ var (
 	imageWordRe           = regexp.MustCompile(`(?i)\b(?:image|vision|multimodal)\b`)
 	reasoningErrRe        = regexp.MustCompile(`(?i)reasoning|encrypted|thinking|signature|thought`)
 	effortErrRe           = regexp.MustCompile(`(?i)\beffort\b|\breasoning_effort\b`)
-	contextFullRe         = regexp.MustCompile(`(?i)context (length|window)|maximum context|prompt is too long|input token count.*exceeds|exceeded the model's context size`)
+	contextFullRe         = regexp.MustCompile(`(?i)context[_ ](?:length|window).*(?:exceed|limit)|exceeds.*context (?:window|length)|maximum context|prompt (?:is )?too long|input token count.*exceeds|maximum prompt length|prompt token limit exceeded|exceeded model token limit|context window exceeds|reduce the length of the messages|exceeds the available context size|exceeded the model's context size`)
+	rateLimitBodyRe       = regexp.MustCompile(`(?i)rate limit|too many requests|throttl`)
 	anthropicToolIDRe     = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 )
 
@@ -118,6 +119,10 @@ func (e *ModelError) IsReasoningError() bool {
 }
 
 func (e *ModelError) IsContextFull() bool {
+	// FreeHand's overflow(): rate-limit / throttle bodies are never context overflow.
+	if rateLimitBodyRe.MatchString(e.Body) {
+		return false
+	}
 	return e.Code == "context_length_exceeded" || contextFullRe.MatchString(e.Body)
 }
 
