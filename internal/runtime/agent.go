@@ -1760,7 +1760,7 @@ func (a *Agent) WithdrawPending(text string) (images []map[string]any, ok bool) 
 // CanResume reports whether a failed turn (error, or context_full after a failed
 // compaction) can be retried in the same session (FreeHand's can_resume).
 func (a *Agent) CanResume(turn int) bool {
-	status := CfgString(map[string]any{"s": a.MetaValue("status")}, "s", "")
+	status, _ := a.MetaValue("status").(string)
 	cur := a.metaInt("turn")
 	if len(a.Items) == 0 || cur != turn {
 		return false
