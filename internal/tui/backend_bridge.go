@@ -197,6 +197,51 @@ func (m *Model) handleBackendEvent(ev backend.Event) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// openBackendModeModal offers the two agent-loop modes from the composer meta row:
+// FreeHand (the native one-shell-tool loop) and OpenCode (a local OpenCode server).
+func (m *Model) openBackendModeModal() tea.Cmd {
+	active := "freehand"
+	if m.Backend != nil {
+		active = "opencode"
+	}
+	opts := []SelectOption{
+		{ID: "freehand", Label: "FreeHand", Detail: "Native nowt loop: one shell tool, nowt own transcript", Tag: ""},
+		{ID: "opencode", Label: "OpenCode", Detail: "Drive a local OpenCode server over HTTP + SSE", Tag: ""},
+	}
+	for i := range opts {
+		if opts[i].ID == active {
+			opts[i].Tag = "active"
+		}
+	}
+	m.Modal = NewSelectModal("backend_mode", "Agent loop mode", "Backend: "+m.backendModeLabel(), opts, false, func(act ModalAction) {
+		if !act.Confirmed && act.Option == nil {
+			return
+		}
+		choice := ""
+		if act.Option != nil {
+			choice = act.Option.ID
+		} else if act.Text != "" {
+			choice = strings.ToLower(strings.TrimSpace(act.Text))
+		}
+		switch choice {
+		case "freehand":
+			if m.Backend == nil {
+				m.Doc.AppendNotice("Already on FreeHand mode.", true)
+				m.followBottom()
+				return
+			}
+			_ = m.handleBackendCommand("native")
+		case "opencode":
+			if m.Backend != nil {
+				m.Doc.AppendNotice("Already on OpenCode mode.", true)
+				m.followBottom()
+				return
+			}
+			_ = m.handleBackendCommand("opencode")
+		}
+	})
+	return nil
+}
 func (m *Model) handleBackendCommand(args string) tea.Cmd {
 	fields := strings.Fields(strings.TrimSpace(args))
 	if len(fields) == 0 || strings.EqualFold(fields[0], "status") {

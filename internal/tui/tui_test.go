@@ -2111,24 +2111,48 @@ func TestBackendLabelInFooterOnlyWhenNonNative(t *testing.T) {
 	if !strings.Contains(meta.Extra, "OpenCode") {
 		t.Fatalf("expected backend in composer meta extras, got %+v", meta)
 	}
-	_, compLines, _, _, _ := m.layoutChrome()
-	_ = compLines
-	for _, s := range m.Input.LastMetaSpans {
-		if s.Action == "backend" {
-			t.Fatalf("expected no mouse span for backend, got %+v", s)
-		}
-	}
-	// Clicking on the backend text in the meta row must do nothing.
+	// The mode label is clickable: it carries a "backend" span and opens the mode modal.
 	bannerLines, compLines, activityLines, _, vpH := m.layoutChrome()
 	metaY := len(bannerLines) + vpH + len(activityLines) + m.Input.LastMetaRowOffset
 	plain := xansi.Strip(compLines[m.Input.LastMetaRowOffset])
 	x := strings.LastIndex(plain, "OpenCode") // trailing mode label, not the provider name
 	if x < 0 {
-		t.Fatalf("expected backend text in meta row, got %q", plain)
+		t.Fatalf("expected backend mode label in meta row, got %q", plain)
+	}
+	var span *MetaSpan
+	for i := range m.Input.LastMetaSpans {
+		if m.Input.LastMetaSpans[i].Action == "backend" {
+			span = &m.Input.LastMetaSpans[i]
+		}
+	}
+	if span == nil {
+		t.Fatalf("expected a backend meta span, got %+v", m.Input.LastMetaSpans)
+	}
+	if got := strings.TrimSpace(xansi.Cut(plain, span.Start, span.End)); got != "OpenCode" {
+		t.Fatalf("expected backend span to cover OpenCode, got %q", got)
 	}
 	clickAt(m, x+1, metaY)
-	if m.Modal != nil {
-		t.Fatalf("expected clicking backend text to do nothing, got modal %+v", m.Modal)
+	if m.Modal == nil || m.Modal.ID != "backend_mode" {
+		t.Fatalf("expected backend mode modal from click, got %+v", m.Modal)
+	}
+	if len(m.Modal.Filtered) != 2 {
+		t.Fatalf("expected FreeHand and OpenCode options, got %+v", m.Modal.Filtered)
+	}
+	// Choosing the active mode is a no-op notice; choosing native detaches the backend.
+	var freehand SelectOption
+	for _, o := range m.Modal.Filtered {
+		if o.ID == "freehand" {
+			freehand = o
+		}
+	}
+	act := m.Modal
+	act.OnDone(ModalAction{Kind: ModalSelect, ID: act.ID, Confirmed: true, Option: &freehand})
+	m.Modal = nil
+	if m.Backend != nil {
+		t.Fatalf("expected choosing FreeHand to detach the OpenCode backend")
+	}
+	if !strings.Contains(m.Doc.PlainText(), "Switched backend to native") {
+		t.Fatalf("expected native switch notice, got:\n%s", m.Doc.PlainText())
 	}
 }
 func TestImageTokenDedupeAndLimit(t *testing.T) {

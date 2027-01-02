@@ -1099,6 +1099,8 @@ func (m *Model) handleRowClick(screenY, x int) tea.Cmd {
 			return m.openEffortModal()
 		case "busy":
 			return m.toggleBusyMode()
+		case "backend":
+			return m.openBackendModeModal()
 		}
 		return nil
 	}
@@ -2581,6 +2583,14 @@ func (m *Model) resolveModelDisplay(cfg map[string]any) (niceModel, provName str
 	return nice, pname
 }
 
+// backendModeLabel is the agent-loop mode shown in the composer meta row and clickable
+// to switch backends: "OpenCode" when an OpenCode server is attached, else "FreeHand".
+func (m *Model) backendModeLabel() string {
+	if m.Backend != nil {
+		return "OpenCode"
+	}
+	return "FreeHand"
+}
 func (m *Model) composerMeta(cfg map[string]any) ComposerMeta {
 	niceModel, provName := m.resolveModelDisplay(cfg)
 	eff := fhruntime.CfgString(cfg, "reasoning_effort", "")
@@ -2613,11 +2623,7 @@ func (m *Model) composerMeta(cfg map[string]any) ComposerMeta {
 	}
 	// Backend/agent-loop mode sits after the busy-mode hints: "FreeHand" for the
 	// native one-shell-tool loop, "OpenCode" when driving an OpenCode server.
-	if m.Backend != nil {
-		extras = append(extras, "OpenCode")
-	} else {
-		extras = append(extras, "FreeHand")
-	}
+	extras = append(extras, m.backendModeLabel())
 	if m.Input.ViEnabled {
 		extras = append(extras, "vi:"+m.Input.ViMode)
 	}

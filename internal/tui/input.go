@@ -1224,6 +1224,8 @@ func renderComposerMetaWithSpans(meta ComposerMeta, p Palette, bandBG lipgloss.C
 		}
 		addTailSpan("queue", "busy")
 		addTailSpan("steer", "busy")
+		addTailSpan("FreeHand", "backend")
+		addTailSpan("OpenCode", "backend")
 	}
 	return styled.String(), spans
 }
