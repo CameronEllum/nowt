@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"net"
 	"os"
+	"strconv"
 	"os/exec"
 	"os/user"
 	"path/filepath"
@@ -1016,12 +1017,23 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool, retrySummary bool
 		}
 
 		if resp.Refusal != nil {
+			// FreeHand's handle_refusal wording: name the category when present.
+			category := ""
+			if d, ok := resp.Refusal.(map[string]any); ok {
+				category, _ = d["category"].(string)
+			}
+			msg := "the model's safety classifier declined this turn"
+			if category != "" {
+				msg += " (" + category + ")"
+			}
+			msg += "; nothing from that response was kept or run"
 			a.Journal("refusal", map[string]any{"details": resp.Refusal})
+			a.Log("classifier refusal [" + category + "] on " + CfgString(a.Cfg, "model", "") + ": stopped")
 			turn := a.metaInt("turn")
 			a.Trace.RecordNote(&turn, "refusal", map[string]any{"details": resp.Refusal})
 			a.SaveTranscript(true)
 			a.SaveMeta()
-			return "stopped_refusal", "The model refused to continue."
+			return "stopped_refusal", msg
 		}
 
 		keepReasoning := CfgBool(a.Cfg, "keep_reasoning_items", true)
@@ -1108,6 +1120,11 @@ func (a *Agent) RunTurn(ctx context.Context, interactive bool, retrySummary bool
 
 			a.Items = append(a.Items, a.Provider.ToolResultMessage(call.ID, result))
 			a.Observe("tool_end", map[string]any{"name": call.Name, "args": args, "result": result})
+			// Mid-turn persistence (FreeHand save_mid_turn): write each call/result to
+			// transcript.json as it happens so a crash/kill resumes knowing what ran.
+			// good=false keeps this unaccepted state out of transcript.last_good.json.
+			a.SaveTranscript(false)
+			a.SaveMeta()
 		}
 
 		a.LoadTranscriptIfEdited("mid-turn")
@@ -1151,19 +1168,47 @@ func invalidToolArgs(name string, args map[string]any, configuredTool string) st
 		return "missing required string field 'command'"
 	}
 	if rawT, exists := args["timeout_s"]; exists && rawT != nil {
-		switch x := rawT.(type) {
-		case float64, int, int64:
-		case string:
-			for _, r := range x {
-				if r < '0' || r > '9' {
-					return "timeout_s must be an integer"
-				}
-			}
-		default:
-			return "timeout_s must be an integer"
+		timeout, okNum := toolTimeoutArg(rawT)
+		if !okNum {
+			return fmt.Sprintf("timeout_s must be a number of seconds, got %s; the command was not run", truncateStr(rawJSON(rawT), 200))
+		}
+		if timeout < 1 || timeout > 86400 {
+			return fmt.Sprintf("timeout_s must be between 1 and 86400 seconds, got %d; the command was not run", timeout)
 		}
 	}
 	return ""
+}
+
+// toolTimeoutArg mirrors FreeHand's int(float(raw_timeout)) coercion for timeout_s.
+func toolTimeoutArg(raw any) (int, bool) {
+	switch x := raw.(type) {
+	case float64:
+		return int(x), true
+	case int:
+		return x, true
+	case int64:
+		return int(x), true
+	case json.Number:
+		f, err := x.Float64()
+		return int(f), err == nil
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		if err != nil {
+			return 0, false
+		}
+		return int(f), true
+	default:
+		return 0, false
+	}
+}
+
+// rawJSON renders a raw argument value for error text (JSON, truncated by the caller).
+func rawJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprintf("%v", v)
+	}
+	return string(b)
 }
 
 func (a *Agent) toolOutputPath(k int) string {
@@ -1691,6 +1736,44 @@ func (a *Agent) Unqueue(text string) bool {
 	return false
 }
 
+// WithdrawPending takes back the latest queued message matching text (FreeHand's
+// withdraw_pending). It returns the message's image parts and ok=true when withdrawn.
+// ok=false with nil images means the live steer transport may already hold the text,
+// so the message cannot be taken back.
+func (a *Agent) WithdrawPending(text string) (images []map[string]any, ok bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.steerFn != nil {
+		// A later text-only steer may already be in the running response; do not withdraw then.
+		return nil, false
+	}
+	for i := len(a.inbox) - 1; i >= 0; i-- {
+		if a.inbox[i].Text == text {
+			imgs := a.inbox[i].Images
+			a.inbox = append(a.inbox[:i], a.inbox[i+1:]...)
+			return imgs, true
+		}
+	}
+	return nil, false
+}
+
+// CanResume reports whether a failed turn (error, or context_full after a failed
+// compaction) can be retried in the same session (FreeHand's can_resume).
+func (a *Agent) CanResume(turn int) bool {
+	status := CfgString(map[string]any{"s": a.MetaValue("status")}, "s", "")
+	cur := a.metaInt("turn")
+	if len(a.Items) == 0 || cur != turn {
+		return false
+	}
+	if status == "error" {
+		return true
+	}
+	if status == "context_full" {
+		retry, _ := a.MetaValue("retry_compaction").(bool)
+		return retry
+	}
+	return false
+}
 func (a *Agent) HasPending() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

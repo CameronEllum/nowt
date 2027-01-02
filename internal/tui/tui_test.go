@@ -2425,6 +2425,28 @@ func TestEmptyBracketedPasteTriggersClipboardImageOnWindows(t *testing.T) {
 		t.Fatalf("expected pasted text in composer, got %q", m.Input.Value())
 	}
 }
+func TestTUIHooksFirePostTurn(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("NOWT_HOME", home)
+	logPath := filepath.Join(home, "hooks.log")
+	cmdStr := "echo done > " + logPath
+	if err := session.WriteSettings(map[string]any{"hooks": map[string]any{"post_turn": cmdStr}}); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+
+	ag := fhruntime.NewAgent(t.TempDir())
+	ag.LogToStderr = false
+	m := NewModel(t.TempDir(), t.TempDir(), ag)
+	t.Cleanup(m.WaitSnapshots)
+	defer m.releaseTUILock()
+	m.Width, m.Height = 120, 30
+	m.Busy = true
+	m.TurnStart = time.Now()
+	m.Update(turnDoneMsg{Status: "replied", Summary: "ok", Dur: time.Second})
+	if data, err := os.ReadFile(logPath); err != nil || !strings.Contains(string(data), "done") {
+		t.Fatalf("expected post_turn hook to run, err=%v data=%q", err, string(data))
+	}
+}
 func TestTUIContextPrefixOnFirstNativeTurn(t *testing.T) {
 	t.Setenv("NOWT_HOME", t.TempDir())
 	work := t.TempDir()

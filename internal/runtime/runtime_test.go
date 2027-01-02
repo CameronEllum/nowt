@@ -151,6 +151,66 @@ func TestAgentHeadlessLoopAndTraceVerification(t *testing.T) {
 	}
 }
 
+func TestFreeHandMessageParity(t *testing.T) {
+	// timeout_s validation wording (FreeHand tool_bash).
+	cases := []struct{ raw any; want string }{
+		{"abc", "timeout_s must be a number of seconds, got"},
+		{true, "timeout_s must be a number of seconds, got"},
+		{float64(0), "timeout_s must be between 1 and 86400 seconds, got 0"},
+		{float64(90000), "timeout_s must be between 1 and 86400 seconds, got 90000"},
+	}
+	for _, c := range cases {
+		got := invalidToolArgs("bash", map[string]any{"command": "ls", "timeout_s": c.raw}, "bash")
+		if !strings.Contains(got, c.want) {
+			t.Fatalf("timeout_s=%v: expected %q in %q", c.raw, c.want, got)
+		}
+	}
+	if got := invalidToolArgs("bash", map[string]any{"command": "ls", "timeout_s": float64(30)}, "bash"); got != "" {
+		t.Fatalf("valid timeout_s rejected: %q", got)
+	}
+	if n, ok := toolTimeoutArg("30"); !ok || n != 30 {
+		t.Fatalf("toolTimeoutArg string: %d %v", n, ok)
+	}
+}
+
+func TestWithdrawPendingAndCanResume(t *testing.T) {
+	ag := NewAgent(t.TempDir())
+	ag.LogToStderr = false
+	ag.QueueMessage("first", nil)
+	img := []map[string]any{{"type": "input_image", "image_url": "data:image/png;base64,AA=="}}
+	ag.QueueMessage("second", img)
+	// Withdraw the latest match and get its images back.
+	imgs, ok := ag.WithdrawPending("second")
+	if !ok || len(imgs) != 1 {
+		t.Fatalf("expected second withdrawn with its image, ok=%v imgs=%d", ok, len(imgs))
+	}
+	if _, ok := ag.WithdrawPending("missing"); ok {
+		t.Fatalf("expected missing text not withdrawn")
+	}
+	if !ag.HasPending() {
+		t.Fatalf("expected first still queued")
+	}
+
+	// can_resume: error status with matching turn, context_full only with retry_compaction.
+	ag.Items = []json.RawMessage{json.RawMessage(`{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}`)}
+	ag.SetMeta("turn", 3)
+	ag.SetMeta("status", "error")
+	if !ag.CanResume(3) || ag.CanResume(2) {
+		t.Fatalf("expected can_resume(3) true and can_resume(2) false")
+	}
+	ag.SetMeta("status", "context_full")
+	if ag.CanResume(3) {
+		t.Fatalf("context_full without retry_compaction must not be resumable")
+	}
+	ag.SetMeta("retry_compaction", true)
+	if !ag.CanResume(3) {
+		t.Fatalf("context_full with retry_compaction must be resumable")
+	}
+	ag.SetMeta("status", "replied")
+	if ag.CanResume(3) {
+		t.Fatalf("replied turn must not be resumable")
+	}
+}
 func TestCompactionMatchesFreeHandPromptsAndGuards(t *testing.T) {
 	// Prompt wording is FreeHand's verbatim (compaction.py SYSTEM/FORMAT/SPLIT_FORMAT).
 	if !strings.Contains(CompactionSystem, "context summarization assistant") ||

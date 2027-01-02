@@ -201,6 +201,13 @@ func RunHeadless(opts RunOptions) int {
 	}()
 
 	status, summary, err := ag.Submit(ctx, task, nil, true, nil)
+	hooks.RunEvent("post_turn", map[string]any{
+		"session":   filepath.Base(sessDir),
+		"cwd":       cwd,
+		"status":    status,
+		"elapsed_s": 0.0,
+	}, cwd, false)
+	hooks.RunEvent("on_session_end", map[string]any{"session": filepath.Base(sessDir), "cwd": cwd}, cwd, false)
 	if errors.Is(err, fhruntime.ErrCancelled) || status == "interrupted" {
 		if opts.JSONOutput {
 			emitResultJSON(emitJSON, "interrupted", summary, sessDir, ag)

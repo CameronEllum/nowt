@@ -21,6 +21,7 @@ import (
 	"nowt/internal/backend"
 	"nowt/internal/cli"
 	"nowt/internal/export"
+	"nowt/internal/hooks"
 	"nowt/internal/models"
 	"nowt/internal/platform"
 	fhruntime "nowt/internal/runtime"
@@ -619,6 +620,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.NotifySound && msg.Status != "interrupted" {
 			m.playNotifySound(ok)
+		}
+		if m.Backend == nil && msg.Status != "interrupted" {
+			hooks.RunEvent("post_turn", map[string]any{
+				"session":   filepath.Base(m.SessDir),
+				"cwd":       m.CWD,
+				"status":    msg.Status,
+				"elapsed_s": dur.Seconds(),
+			}, m.CWD, false)
 		}
 		m.clampScroll()
 		return m, nil
@@ -3198,6 +3207,7 @@ func RunInteractive(opts cli.RunOptions) int {
 	ag := fhruntime.NewAgent(sessDir)
 	ag.LogToStderr = false
 	ag.Steerable = true
+	hooks.Attach(ag, sessDir, cwd)
 	if _, sErr := ag.Start(); sErr != nil {
 		fmt.Fprintln(os.Stderr, sErr)
 		return 1
@@ -3296,5 +3306,6 @@ func RunInteractive(opts cli.RunOptions) int {
 
 	// Preserve the trailing conversation lines outside alt-screen and report the session clearly.
 	writeExitSummary(os.Stdout, os.Stderr, m.Doc, m.SessDir)
+	hooks.RunEvent("on_session_end", map[string]any{"session": filepath.Base(m.SessDir), "cwd": cwd}, cwd, false)
 	return 0
 }

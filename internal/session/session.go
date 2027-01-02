@@ -89,7 +89,11 @@ func NewConfig(cwd string, interactive bool, overrides map[string]any) map[strin
 		cfg["workdir"] = cwd
 	}
 	if interactive {
-		cfg["max_turns"] = nil
+		// FreeHand's default: 1000 iterations per user message. A config with
+		// max_turns explicitly set to 0/null still means unlimited.
+		if cfg["max_turns"] == nil {
+			cfg["max_turns"] = 1000
+		}
 		if _, set := s["progress_updates"]; !set {
 			if _, ovSet := overrides["progress_updates"]; !ovSet {
 				cfg["progress_updates"] = true
