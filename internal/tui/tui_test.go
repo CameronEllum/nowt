@@ -1416,7 +1416,7 @@ func TestBackendEventsPermissionAndSlashCommand(t *testing.T) {
 
 	// Footer & composer reflect backend session ID, model, and backend badge.
 	meta := m.composerMeta(ag.CfgSnapshot())
-	if meta.Provider != "OpenCode Go" || !strings.Contains(meta.Extra, "opencode") {
+	if meta.Provider != "OpenCode Go" || !strings.Contains(meta.Extra, "OpenCode") {
 		t.Fatalf("unexpected backend composerMeta: %+v", meta)
 	}
 	if ftr := xansi.Strip(m.renderFooter()); !strings.Contains(ftr, "moor-9x") {
@@ -2087,9 +2087,13 @@ func TestBackendLabelInFooterOnlyWhenNonNative(t *testing.T) {
 	defer m.releaseTUILock()
 	m.Width, m.Height = 120, 30
 
-	// Native: no backend label in bottom footer.
+	// Native: no backend label in bottom footer, but the meta row names the FreeHand mode.
 	if ftr := xansi.Strip(m.renderFooter()); strings.Contains(ftr, "opencode") {
 		t.Fatalf("expected no backend label on native footer, got %q", ftr)
+	}
+	nativeMeta := m.composerMeta(ag.CfgSnapshot())
+	if nativeMeta.Mode != "Do" || !strings.HasSuffix(nativeMeta.Extra, "FreeHand") {
+		t.Fatalf("expected Do mode and trailing FreeHand loop label, got %+v", nativeMeta)
 	}
 	if ftr := xansi.Strip(m.renderFooter()); strings.Contains(ftr, "native") {
 		t.Fatalf("expected native not shown in footer, got %q", ftr)
@@ -2104,7 +2108,7 @@ func TestBackendLabelInFooterOnlyWhenNonNative(t *testing.T) {
 		t.Fatalf("expected opencode backend label in footer, got %q", ftr)
 	}
 	meta := m.composerMeta(ag.CfgSnapshot())
-	if !strings.Contains(meta.Extra, "opencode") {
+	if !strings.Contains(meta.Extra, "OpenCode") {
 		t.Fatalf("expected backend in composer meta extras, got %+v", meta)
 	}
 	_, compLines, _, _, _ := m.layoutChrome()
@@ -2118,7 +2122,7 @@ func TestBackendLabelInFooterOnlyWhenNonNative(t *testing.T) {
 	bannerLines, compLines, activityLines, _, vpH := m.layoutChrome()
 	metaY := len(bannerLines) + vpH + len(activityLines) + m.Input.LastMetaRowOffset
 	plain := xansi.Strip(compLines[m.Input.LastMetaRowOffset])
-	x := strings.Index(plain, "opencode")
+	x := strings.LastIndex(plain, "OpenCode") // trailing mode label, not the provider name
 	if x < 0 {
 		t.Fatalf("expected backend text in meta row, got %q", plain)
 	}

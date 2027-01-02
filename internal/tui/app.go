@@ -2598,21 +2598,25 @@ func (m *Model) composerMeta(cfg map[string]any) ComposerMeta {
 			eff = bEff
 		}
 	}
-	mode := "Nowt"
+	mode := "Do"
 	if m.Input.IsShellInput() {
 		mode = "Shell"
 	} else if m.PlanMode {
 		mode = "Plan"
 	}
 	var extras []string
-	if m.Backend != nil {
-		extras = append(extras, m.Backend.Name())
-	}
 	if m.BusyMode != "" {
 		extras = append(extras, m.BusyMode)
 	}
 	if len(m.QueuedPrompts) > 0 {
 		extras = append(extras, fmt.Sprintf("%d queued", len(m.QueuedPrompts)))
+	}
+	// Backend/agent-loop mode sits after the busy-mode hints: "FreeHand" for the
+	// native one-shell-tool loop, "OpenCode" when driving an OpenCode server.
+	if m.Backend != nil {
+		extras = append(extras, "OpenCode")
+	} else {
+		extras = append(extras, "FreeHand")
 	}
 	if m.Input.ViEnabled {
 		extras = append(extras, "vi:"+m.Input.ViMode)

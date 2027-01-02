@@ -171,7 +171,7 @@ nowt rebuild      # CLI
 - Commands that reference the binary (e.g. `nowt mcp ...` in the model's shell) keep using the canonical `nowt.exe`, even after the running exe was renamed.
 ### Plan Mode (`Shift+Tab`, `/plan`, `/build`)
 Stop eager models from editing files before a design is ready—without adding extra tools or heavy workflows:
-- Press **`Shift+Tab`** (or run `/plan` / `/build`) to toggle between **`Plan`** (amber indicator) and **`Nowt`** (build mode).
+- Press **`Shift+Tab`** (or run `/plan` / `/build`) to toggle between **`Plan`** (amber indicator) and **`Do`** (build mode).
 - While in `Plan` mode:
   - Nowt injects a short read-only instruction and blocks mutating shell commands (`rm`, `mv`, `cp`, `sed -i`, redirections, `git commit`/`checkout`/`reset`, package installs, etc.).
   - The model can still write long, detailed plans to **`$NOWT_PLAN_FILE`** (default `<sessionDir>/plan.md`) using standalone `cat <<'EOF' > "$NOWT_PLAN_FILE"` writes without cluttering `git status`.
